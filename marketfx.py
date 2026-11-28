@@ -40,15 +40,56 @@ STRAITS = [  # (шаблон названия, [(актив, доля от ба�
     (r"гибралтар\w*|ла-манш\w*|ламанш\w*", [("oil", 0.3), ("steel", 0.3)]),
 ]
 NAMES = {k: v[0] for k, v in world.ASSETS.items()}
+# только для явных процентов: биржевые активы (для месторождений, диверсий и блокад они не подходят)
+MARKET_WORDS = {"crypto": r"биткоин\w*|крипт\w*|эфир\w*", "stocks": r"фондов\w+\s+(?:индекс|рын\w+)|индекс\w*|акци\w+"}
+UP_RE = re.compile(r"вырос\w*|выросл\w*|подорожал\w*|подскочил\w*|взлетел\w*|поднял\w*|прибавил\w*|рост\w*|увеличил\w*|подня\w+|\+", re.I)
+DOWN_RE = re.compile(r"упал\w*|упали|подешевел\w*|рухнул\w*|обвал\w*|снизил\w*|просел\w*|просела|падени\w*|сократил\w*|потерял\w*|минус|[−–-](?=\s*\d)", re.I)
+PCT_RE = re.compile(r"([+\-−–]?)\s*(\d{1,3}(?:[.,]\d+)?)\s*(?:%|процент\w*)")
 
 
-def _assets_in(text: str) -> list:
-    return [a for a, pat in ASSET_WORDS.items() if re.search(pat, text, re.I)]
+def _assets_in(text: str, with_market: bool = False) -> list:
+    words = dict(ASSET_WORDS, **MARKET_WORDS) if with_market else ASSET_WORDS
+    return [a for a, pat in words.items() if re.search(pat, text, re.I)]
+
+
+def explicit_from_text(text: str) -> dict:
+    """Явные цифры в тексте: «нефть выросла на 50%», «золото −20%». Возвращает {актив: доля}, точно как написано (максимум ±90%)."""
+    out = {}
+    for clause in re.split(r"[.;!?\n]", text or ""):
+        matches = list(PCT_RE.finditer(clause))
+        prev = 0
+        for i, m in enumerate(matches):
+            before = clause[prev:m.start()]
+            prev = m.end()
+            assets = _assets_in(before, True)
+            if not assets:                                   # «рост на 50%: нефть» — актив назван после цифры
+                nxt = matches[i + 1].start() if i + 1 < len(matches) else len(clause)
+                assets = _assets_in(clause[m.end():nxt], True)
+            if not assets:
+                continue
+            ctx = before + " " + clause[m.end():m.end() + 25]
+            up, dn = UP_RE.search(ctx), DOWN_RE.search(ctx)
+            if m.group(1) == "+":
+                sign = 1
+            elif m.group(1) in ("-", "−", "–"):
+                sign = -1
+            elif up and dn:
+                sign = 1 if up.start() < dn.start() else -1
+            elif up or dn:
+                sign = 1 if up else -1
+            else:
+                continue                                      # без глагола и знака направление неясно
+            val = min(0.9, float(m.group(2).replace(",", ".")) / 100)
+            for a in assets:
+                if a in world.ASSETS:
+                    out[a] = round(sign * val, 4)
+    return out
 
 
 def effects_from_text(text: str) -> dict:
     """{актив: доля изменения цены} по смыслу новости. Пусто, если новость рынка не касается."""
     out = {}
+    explicit = explicit_from_text(text)                      # цифры в тексте важнее случайных эффектов
     low = text.lower()
     found = _assets_in(low)
     if DISCOVERY_RE.search(low) and found:                       # нашли — цена падает
@@ -69,6 +110,7 @@ def effects_from_text(text: str) -> dict:
             for a in (found[:2] or ["oil"]):
                 out[a] = out.get(a, 0.0) + base * 0.6
         out["stocks"] = out.get("stocks", 0.0) - random.uniform(0.005, 0.02)
+    out.update(explicit)
     return {a: round(v, 4) for a, v in out.items() if a in world.ASSETS and abs(v) > 1e-4}
 
 
@@ -82,7 +124,14 @@ async def apply_news(bot, plain_text: str) -> str:
     eff = effects_from_text(plain_text)
     if not eff:
         return ""
+    exact = explicit_from_text(plain_text)                   # цифры из текста применяются ровно
     async with world.state_lock:
-        m = world.tick_market(world.market(), eff)
+        m = world.market()
+        p0 = {a: m["v"][a] for a in exact if a in m["v"]}
+        m = world.tick_market(m, eff)
+        for a, v in exact.items():
+            if a in p0:
+                m["v"][a] = round(max(p0[a] * (1 + v), world.ASSETS[a][1] * 0.05), 4)
+                m["h"][a][-1] = m["v"][a]
         await db.arun(world.save_market, m)
     return describe(eff)

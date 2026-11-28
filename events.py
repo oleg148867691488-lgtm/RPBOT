@@ -22,6 +22,7 @@ from telegram.constants import ParseMode
 import config as C
 import aiwars
 import currencies
+import marketfx
 import database as db
 import world
 from handlers import normal_tag_names, world_target
@@ -414,7 +415,7 @@ def format_event(kind: str, isos: list, rp: dict, head: str, body: str, market_l
     return out
 
 
-async def publish(bot, html_text: str, chat_id: int = None, thread_id: int = 0) -> bool:
+async def publish(bot, html_text: str, chat_id: int = None, thread_id: int = 0, skip_market: bool = False) -> bool:
     is_world = chat_id is None
     if chat_id is None:
         chat_id, thread_id = world_target()
@@ -425,7 +426,7 @@ async def publish(bot, html_text: str, chat_id: int = None, thread_id: int = 0) 
                                message_thread_id=thread_id or None)
         if is_world:
             import worldhooks
-            worldhooks.schedule(bot, html_text)              # рынок, референдумы и вассалитет реагируют на новость
+            worldhooks.schedule(bot, html_text, skip_market)  # рынок, референдумы и вассалитет реагируют на новость
         return True
     except Exception as e:
         log.warning("Не удалось опубликовать событие: %s", e)
@@ -488,6 +489,12 @@ async def create_event(bot, kind: str = None, isos: list = None, announce: bool 
             name = world.ASSETS[asset][0]
             extra = f"Факт рынка: {name} {'вырос' if move > 0 else 'упал'} примерно на {abs(move) * 100:.0f}% за сутки."
         scaled = {k: v * sev / 3 for k, v in shocks.items() if world.asset_active(k)}
+        explicit = {a: v for a, v in marketfx.explicit_from_text(idea or "").items() if world.asset_active(a)}
+        if explicit:                                         # админ написал цифру («нефть +50%») — применяем её точно, случайные шоки отбрасываем
+            scaled = dict(explicit)
+            if kind == "market":
+                extra = "Факт рынка: " + "; ".join(f"{world.ASSETS[a][0]} {'вырос' if v > 0 else 'упал'} на {abs(v) * 100:.0f}%"
+                                                    for a, v in explicit.items()) + "."
 
     text = await generate_text(ev, kind, isos, sev, rp.get("year"), extra, idea)
     if not text:
@@ -511,7 +518,11 @@ async def create_event(bot, kind: str = None, isos: list = None, announce: bool 
             for c in random.sample([c for c in pool if c != isos[0]], min(2, len(pool) - 1)):
                 world.bump(t, c, 3)
         m = world.market()
+        p0 = {a: m["v"][a] for a in (explicit or {})}
         world.tick_market(m, scaled)
+        for a, v in (explicit or {}).items():                # цифра админа — ровно такая, без случайного шума рынка
+            m["v"][a] = round(max(p0[a] * (1 + v), world.ASSETS[a][1] * 0.05), 4)
+            m["h"][a][-1] = m["v"][a]
         if scaled:
             parts = []
             for a, mv in scaled.items():
@@ -533,7 +544,8 @@ async def create_event(bot, kind: str = None, isos: list = None, announce: bool 
             await db.arun(aiwars.add_alliance, isos[0], isos[1])        # союз из новости учитывается в войнах
 
     html_text = format_event(kind, isos, rp, head, body, market_line)
-    posted = await publish(bot, html_text) if announce else False
+    skip_market = bool(locals().get("explicit"))              # цифры админа уже применены — рынок по тексту повторно не двигаем
+    posted = await publish(bot, html_text, skip_market=skip_market) if announce else False
     schedule_followup(kind, isos, sev)
     return {"kind": kind, "isos": isos, "head": head, "body": body, "sev": sev, "posted": posted, "html": html_text}
 

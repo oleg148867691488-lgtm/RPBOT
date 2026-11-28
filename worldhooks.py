@@ -13,22 +13,23 @@ log = logging.getLogger(__name__)
 _tasks = set()
 
 
-def schedule(bot, html_text: str):
+def schedule(bot, html_text: str, skip_market: bool = False):
     plain = re.sub(r"<[^>]+>", "", html_text or "")
     if plain.lstrip().startswith("📈 Рынок"):           # собственные сообщения-реакции не разбираем повторно
         return
-    t = asyncio.ensure_future(after_publish(bot, plain))
+    t = asyncio.ensure_future(after_publish(bot, plain, skip_market))
     _tasks.add(t)
     t.add_done_callback(_tasks.discard)
 
 
-async def after_publish(bot, plain: str):
+async def after_publish(bot, plain: str, skip_market: bool = False):
     from events import publish
     try:
-        import marketfx
-        line = await marketfx.apply_news(bot, plain)
-        if line:
-            await publish(bot, line)
+        if not skip_market:
+            import marketfx
+            line = await marketfx.apply_news(bot, plain)
+            if line:
+                await publish(bot, line)
     except Exception:
         log.exception("Реакция рынка на новость не удалась")
     try:
