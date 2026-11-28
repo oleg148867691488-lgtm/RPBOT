@@ -53,7 +53,11 @@ SYSTEM_WAR = (
     '"forces": {{"A": "оставшиеся силы кратко с числами, до 200", "B": "..."}}, '
     '"front": "до 600: ТЕКУЩАЯ линия фронта и положение сторон (заменяет прошлую)", '
     '"tension": {{"A": от -10 до 15, "B": от -10 до 15}}, '
-    '"news": {{"headline": "до 90 символов", "body": "2-4 предложения БЕЗ чисел потерь"}}}}\n'
+    '"news": {{"headline": "до 90 символов", "body": "2-4 предложения БЕЗ чисел потерь"}}, '
+    '"encircled": "A|B|none (какая сторона сейчас в окружении или котле)", '
+    '"operations": [{{"side": "A|B", "name": "название операции", "stage": "подготовка|переход|высадка|плацдарм|закрепление|завершена|сорвана", '
+    '"eta_turns": число ходов до завершения, "note": "до 80"}}], '
+    '"move_report": [{{"i": номер хода из списка, "status": "выполнен|частично|невозможен|в процессе", "result": "до 90"}}]}}\n'
     "ПРАВИЛА: 1) Непрерывность: опирайся на фронт, силы и занятые территории из прошлого, не отменяй прошлые результаты. "
     "2) Дата и климат: по ДАТЕ РП и региону театра оцени погоду и температуру; зима, распутица, жара, горы, болота, города, "
     "реки меняют темп наступления и снабжение: без подготовки (зимнее обеспечение, снабжение — смотри по ходам) продвижение "
@@ -70,6 +74,19 @@ SYSTEM_WAR = (
     "в генеральном сражении 5–10% и больше. НЕ ЗАНИЖАЙ: слишком малые числа для крупных боёв недопустимы; числа целые, "
     "не больше имеющихся сил; отдельно погибшие, раненые, пленные, техника. 6) Силы (forces) обнови с учётом потерь и "
     "подкреплений. 7) Не придумывай ходов, которых игроки не делали; не ходившая сторона обороняется по обстановке. "
+    "11) СООТНОШЕНИЕ СИЛ: числа, названные игроками (например «200к человек»), НЕ ЗАНИЖАЙ и не подменяй своими: потери прошлых ходов "
+    "уже учтены в «численности на начало хода», остальное — заявленные силы. Сравни силы, введённые на направлении. Подавляющий "
+    "перевес (10:1 и выше) над неукреплённой или малой обороной = быстрый прорыв, разгром, окружение или отход обороняющихся, а "
+    "НЕ «не смог выбить 10 тысяч». 3:1–5:1 — успех с заметными потерями, около 1:1 — затяжные бои. Наступление с большим перевесом "
+    "может застрять только по названной в ходах причине (укрепления, местность, снабжение, погода, стратегическая ошибка) — назови её. "
+    "12) СТРАТЕГИЯ: окружение, котёл, потеря тыла и снабжения, захват переправ и портов, господство в воздухе и на море, обход "
+    "и охват флангов меняют исход: окружённая сторона несёт потери в 1,5–3 раза выше, у неё больше пленных, она теряет снабжение; "
+    "укажи это в encircled. Оценивай реальный замысел: направление главного удара, резервы, глубину тыла, темп. "
+    "13) МНОГОХОДОВЫЕ ОПЕРАЦИИ (десант, форсирование, осада, окружение, переброска, блокада): каждую запиши в operations с этапом и "
+    "ЧИСЛОМ ОСТАВШИХСЯ ХОДОВ (eta_turns), перенеси идущие из прошлого хода и продвигай их на следующий этап. Десант требует флота или "
+    "транспортов, господства на море и в воздухе, дистанции перехода, плацдарма или порта и подготовки; если чего-то нет, укажи, "
+    "что именно, и считай операцию сорванной или рискованной, но НЕ ИГНОРИРУЙ её. 14) ВСЕ ХОДЫ РАЗБЕРИ: в одном ходе может быть "
+    "несколько действий (наступление И высадка) — учти каждое; в move_report дай строку на КАЖДЫЙ ход списка с его итогом. "
     "10) ХРОНОЛОГИЯ ХОДОВ: ходы даны в порядке их РП-дат (🗓) и применяются СТРОГО по порядку. Каждый ход оценивай на дату, "
     "в которую он совершён: сезон, погода, снабжение и условия — по дате хода, а не по дате вердикта или команды. К моменту более "
     "позднего хода результаты более раннего уже наступили: оборона, написанная на зиму, не отменяет и не ослабляет летнее "
@@ -85,23 +102,53 @@ SYSTEM_WAR = (
 )
 
 
-_STR_RE = re.compile(r"(\d[\d\s.,]{0,12})\s*(тыс\w*|к\b|k\b|млн\w*|м\b)?\s*(?:человек|чел\b|солдат|бойцов|военных|воинов|штыков|войск)", re.I)
+_STR_RE = re.compile(r"(\d[\d\s.,]{0,12})\s*(тыс\w*|к\b|k\b|млн\w*|м\b)?\s*(?:человек|чел\b|людей|солдат|бойцов|военных|воинов|штыков|войск|личного состава|пехоты|армии|армия)", re.I)
+_ATK_RE = re.compile(r"наступ|атак|удар|штурм|бросаю|двигаю|направляю|высаж|прорыв|форсир|вторг|веду|иду", re.I)
+
+
+def _move_country(m) -> str:
+    """Чья страна у автора хода: из самого хода или из выбранной игроком страны. Пусто — не определить."""
+    c = m["country"] or ""
+    if not c:
+        try:
+            c = world.mycountry(m["user_id"]) or ""
+        except (KeyError, IndexError, TypeError):
+            c = ""
+    return c
+
+
+def _nums_in(text: str) -> list:
+    """Числа личного состава в тексте: «200к людей» = 200000."""
+    out = []
+    for num, unit in _STR_RE.findall(text or ""):
+        try:
+            v = float(num.replace(" ", "").replace(",", "."))
+        except ValueError:
+            continue
+        u = (unit or "").lower()
+        out.append(int(v * (1e6 if u.startswith("млн") or u == "м" else 1e3 if u.startswith("тыс") or u in ("к", "k") else 1)))
+    return out
+
+
+def _engaged_from_moves(moves: list, iso: str) -> int:
+    """Сколько личного состава игрок бросает в наступление или высадку («наступаю с 200к людей»)."""
+    best = 0
+    for m in moves:
+        if _move_country(m) != iso:                          # ход без известной страны никому не засчитываем
+            continue
+        for sent in re.split(r"[.!?\n]", m["text"]):
+            if _ATK_RE.search(sent):
+                best = max([best] + _nums_in(sent))
+    return best
 
 
 def _strength_from_moves(moves: list, iso: str) -> int:
     """Достаёт числа вроде «150к человек» из ходов игроков этой стороны."""
     best = 0
     for m in moves:
-        if m["country"] and m["country"] != iso:
+        if _move_country(m) != iso:
             continue
-        for num, unit in _STR_RE.findall(m["text"]):
-            try:
-                v = float(num.replace(" ", "").replace(",", "."))
-            except ValueError:
-                continue
-            u = (unit or "").lower()
-            v *= 1e6 if u.startswith("млн") or u == "м" else 1e3 if u.startswith("тыс") or u in ("к", "k") else 1
-            best = max(best, int(v))
+        best = max([best] + _nums_in(m["text"]))
     return best
 
 
@@ -370,15 +417,19 @@ async def run_verdict(bot, user, wid: int):
                 hours = 1
         days = int(max(3, min(120, hours * C.RP_DAYS_PER_REAL_HOUR)))      # сколько дней РП охватывает ход
         names = normal_tag_names(await db.arun(db.get_all_tags))
-        facts = []
+        facts, fact_str = [], {}
         for iso, nm in ((a, na), (b, nb)):
             rows = await db.arun(db.get_recent_facts, match_tags(names, nm.lower()), 15, False)
-            facts += [f"[{nm}] {r['text']}" for r in rows if ARMY_RE.search(r["text"])][:6]
+            army = [r for r in rows if ARMY_RE.search(r["text"])][:6]
+            facts += [f"[{nm}] {r['text']}" for r in army]
+            fact_str[iso] = max([n for r in army for n in _nums_in(r["text"])] or [0])
         try:
             ctl = json.loads(w["control"] or "{}")
         except ValueError:
             ctl = {}
-        ctl = {"A": list(ctl.get("A", []))[-25:], "B": list(ctl.get("B", []))[-25:]}
+        prev_ops = [o for o in (ctl.get("ops") or []) if isinstance(o, dict)][:8]
+        prev_enc = ctl.get("enc") if isinstance(ctl.get("enc"), dict) else {}
+        ctl = {"A": list(ctl.get("A", []))[-25:], "B": list(ctl.get("B", []))[-25:], "ops": prev_ops, "enc": prev_enc}
         try:
             fn = json.loads(w["fnum"] or "{}")
         except ValueError:
@@ -387,7 +438,11 @@ async def run_verdict(bot, user, wid: int):
         span = f"{movedate.label_of(min(keys))} — {movedate.label_of(max(keys))}" if keys else (rp["full"] or "не задана")
         lines = [f"[{i}] 🗓{(m['rp_label'] if 'rp_label' in m.keys() and m['rp_label'] else movedate.label_of(_mkey(m)))} | "
                  f"{m['user_name'] or m['user_id']}" + (f" ({ISO_RU.get(m['country'], m['country'])})" if m["country"] else "")
-                 + f": {shorten(m['text'], 700)}" for i, m in enumerate(moves, 1)]
+                 + f": {shorten(m['text'], 900)}" for i, m in enumerate(moves, 1)]
+        said = {"A": _strength_from_moves(moves, a), "B": _strength_from_moves(moves, b)}
+        said_e = {"A": _engaged_from_moves(moves, a), "B": _engaged_from_moves(moves, b)}
+        ops_txt = "; ".join(f"{na if o.get('side') == 'A' else nb}: {o.get('name')} — этап «{o.get('stage')}», ещё ≈{o.get('eta')} ход." for o in prev_ops) or "нет"
+        enc_txt = f"{na if prev_enc.get('side') == 'A' else nb} в окружении с хода {prev_enc.get('turn')}" if prev_enc.get("side") in ("A", "B") else "нет"
         user_msg = (f"Хронология ходов по РП-датам: {span}. Сейчас по часам РП: {rp['full'] or 'не задана'}. "
                     "Ходы даны В ПОРЯДКЕ ИХ РП-ДАТ и применяются строго в этом порядке; сезон и погоду бери по дате каждого хода.\n"
                     f"История войны: {shorten(w['summary'], 1500) or 'первый ход'}\n"
@@ -396,7 +451,10 @@ async def run_verdict(bot, user, wid: int):
                     f"Численность на начало хода: {na} ≈ {fn.get('A') or '?'}, {nb} ≈ {fn.get('B') or '?'}\n"
                     f"Занятые территории: {na} удерживает {', '.join(ctl['A']) or '—'}; {nb} удерживает {', '.join(ctl['B']) or '—'}\n"
                     f"Факты о силах:\n" + ("\n".join(fit_texts(facts, 1000, 200)) or "нет") + "\n"
-                    "НОВЫЕ ХОДЫ:\n" + "\n".join(fit_texts(lines, 3600, 760)))
+                    f"Заявлено игроками в ходах: {na} ≈ {said['A'] or '—'} (в наступлении {said_e['A'] or '—'}), "
+                    f"{nb} ≈ {said['B'] or '—'} (в наступлении {said_e['B'] or '—'}). Эти числа не занижай.\n"
+                    f"Идущие многоходовые операции: {ops_txt}\nОкружение: {enc_txt}\n"
+                    "НОВЫЕ ХОДЫ:\n" + "\n".join(fit_texts(lines, 6500, 960)))
         raw = await ask("verdict", [{"role": "system", "content": SYSTEM_WAR.format(na=na, nb=nb, allies=allies, days=days, year=(max(keys) // 10000 if keys else rp["year"]) or "—")},
                                     {"role": "user", "content": user_msg}], temperature=0.5)
         d = parse_json(raw)
@@ -417,25 +475,46 @@ async def run_verdict(bot, user, wid: int):
         atk = str(d.get("attacker") or "").upper()
         rate = {1: .004, 2: .012, 3: .03, 4: .06, 5: .10}[inten] * min(4.0, max(0.5, days / 10))
         own, fnum_after, engaged_used = {"A": a, "B": b}, {}, {}
-        for k in ("A", "B"):
-            S = _n(fn.get(k), 50_000_000) or _n(stren.get(k), 50_000_000) or _strength_from_moves(moves, own[k])
+        enc = str(d.get("encircled") or "none").upper()
+        S_, E_ = {}, {}
+        for k in ("A", "B"):                                                 # проход 1: численность и введённые силы
+            known = _n(fn.get(k), 50_000_000)
+            ref = max(known, fact_str.get(own[k], 0))
+            S = known or _n(stren.get(k), 50_000_000)
+            if said[k]:                                                      # число, названное игроком, не занижаем (но не больше 3× от известного)
+                S = max(S, min(said[k], ref * 3) if ref else said[k])
+            S = S or said[k]
             e = _n(eng.get(k), 50_000_000)
+            if said_e[k]:
+                e = max(e, min(said_e[k], S or said_e[k]))
             if S and (e < 1000 or e > S):
                 e = max(1000, int(S * 0.6)) if e < 1000 else S               # «150к идёт» не может дать 23 потерь
             if not S and e:
                 S = e
+            S_[k], E_[k] = S, e
+        ratio = 0.0                                                          # перевес наступающего на направлении
+        if atk in ("A", "B"):
+            ratio = E_[atk] / max(E_["B" if atk == "A" else "A"], 1000)
+        for k in ("A", "B"):                                                 # проход 2: потери
+            S, e = S_[k], E_[k]
             try:
                 mod = max(0.5, min(2.0, float(mods.get(k) or 1.0)))
                 pen = max(0.0, min(0.5, float(wpen.get(k) or 0.0)))
             except (TypeError, ValueError):
                 mod, pen = 1.0, 0.0
+            if enc == k:                                                     # окружение: потери 1,5–3 раза выше
+                mod, pen = min(2.5, max(mod, 1.0) * 1.6), min(0.5, pen + 0.1)
+            elif atk in ("A", "B") and k != atk and ratio >= 3:              # подавляющий перевес противника
+                mod = min(2.0, mod * (1 + min(0.8, (ratio - 3) / 10)))
             l = loss[k]
             if e:
                 expected = e * rate * mod * (1.25 if atk == k else 0.9 if atk in ("A", "B") else 1.0) * (1 + pen)
+                if atk in ("A", "B") and k != atk and ratio >= 10:           # подавляющий перевес: оборона сметена, а не «выстояла»
+                    expected = max(expected, e * 0.3)
                 if l["killed"] + l["wounded"] + l["captured"] < expected:      # нейросеть не может занизить расчёт
                     l["killed"] = max(l["killed"], int(expected * 0.27))
                     l["wounded"] = max(l["wounded"], int(expected * 0.58))
-                    l["captured"] = max(l["captured"], int(expected * (0.15 if mod > 1.4 else 0.08)))
+                    l["captured"] = max(l["captured"], int(expected * (0.3 if enc == k else 0.15 if mod > 1.4 else 0.08)))
                 total = l["killed"] + l["wounded"] + l["captured"]
                 if total > e * 0.6:                                               # потолок: не больше 60% участвовавших
                     f = e * 0.6 / total
@@ -451,6 +530,29 @@ async def run_verdict(bot, user, wid: int):
                 ctl[other] = [x for x in ctl[other] if x.lower() != p.lower()]
                 if p.lower() not in [x.lower() for x in ctl[side]]:
                     ctl[side].append(p)
+        turn_no = (w["turn"] or 0) + 1
+        new_ops, closed_ops = [], []
+        for o in (d.get("operations") if isinstance(d.get("operations"), list) else [])[:8]:    # многоходовые операции: десант, осада, окружение…
+            if not isinstance(o, dict) or str(o.get("side") or "").upper() not in ("A", "B"):
+                continue
+            try:
+                eta = max(0, min(30, int(float(o.get("eta_turns") or 0))))
+            except (TypeError, ValueError):
+                eta = 0
+            rec = {"side": str(o["side"]).upper(), "name": shorten(str(o.get("name") or "операция"), 60),
+                   "stage": shorten(str(o.get("stage") or ""), 30), "eta": eta, "note": shorten(str(o.get("note") or ""), 80)}
+            (closed_ops if rec["stage"].lower() in ("завершена", "сорвана") else new_ops).append(rec)
+        ctl["ops"] = new_ops[:6]
+        ctl["enc"] = ({"side": enc, "turn": prev_enc.get("turn") if prev_enc.get("side") == enc else turn_no} if enc in ("A", "B") else {})
+        handled = set()                                                      # какие ходы ИИ действительно разобрал
+        mrep = d.get("move_report") if isinstance(d.get("move_report"), list) else []
+        for it in mrep:
+            try:
+                handled.add(int(it.get("i")))
+            except (AttributeError, TypeError, ValueError):
+                pass
+        unhandled = [i for i in range(1, len(moves) + 1) if handled and i not in handled]       # нет разбора вообще — не придираемся
+        done_ids = [m["id"] for i, m in enumerate(moves, 1) if i not in unhandled]
         control = json.dumps(ctl, ensure_ascii=False)
         fr = d.get("forces") if isinstance(d.get("forces"), dict) else {}
         forces = (f"{na}: {shorten(str(fr.get('A') or ''), 220)}\n{nb}: {shorten(str(fr.get('B') or ''), 220)}"
@@ -461,6 +563,10 @@ async def run_verdict(bot, user, wid: int):
             pace = max(0.2, min(1.5, float(d.get("pace_factor") or 1)))
         except (TypeError, ValueError):
             pace = 1.0
+        if ratio >= 10:                                                      # наступление с огромным перевесом не топчется на месте без причины
+            pace = max(pace, 1.0)
+        elif ratio >= 5:
+            pace = max(pace, 0.7)
         tn = d.get("tension") if isinstance(d.get("tension"), dict) else {}
 
         def dt(k):
@@ -485,13 +591,34 @@ async def run_verdict(bot, user, wid: int):
             t0 = dict(t)
             world.bump(t, a, dt("A"))
             world.bump(t, b, dt("B"))
-            await db.arun(_persist, wid, front, forces, new_summary, turn, [m["id"] for m in moves], a, na, rp.get("year"),
+            await db.arun(_persist, wid, front, forces, new_summary, turn, done_ids, a, na, rp.get("year"),
                           f"{head}\n{body}\n{info}", shorten(f"{head}. {body} {info}", 600), t,
                           world.effects_json(t0, t, {}, {}), control, json.dumps(fnum_after))
         await publish(bot, format_event("war", [a, b], rp, head, f"{body}\n\n{info}"))
         schedule_followup("war", [a, b], sev)
 
         holds = "; ".join(f"{n}: {', '.join(v)}" for n, v in ((na, ctl["A"]), (nb, ctl["B"])) if v)
+        nm_of = {"A": na, "B": nb}
+        extra = ""
+        if enc in ("A", "B"):
+            extra += f"\n🕸 <b>Окружение:</b> {esc(nm_of[enc])} в котле — потери ×{1.6}, больше пленных, снабжение нарушено."
+        if ratio >= 3 and atk in ("A", "B"):
+            extra += f"\n⚖️ Перевес на направлении: <b>{ratio:.0f}:1</b> в пользу {esc(nm_of[atk])}."
+        for o in ctl["ops"]:
+            extra += (f"\n🚢 <b>{esc(o['name'])}</b> ({esc(nm_of[o['side']])}): этап «{esc(o['stage'])}»"
+                      + (f", ещё ≈{o['eta']} ход." if o["eta"] else "") + (f" — {esc(o['note'])}" if o["note"] else ""))
+        for o in closed_ops:
+            extra += f"\n🏁 {esc(o['name'])}: {esc(o['stage'])}" + (f" — {esc(o['note'])}" if o["note"] else "")
+        if mrep:
+            lines_r = []
+            for it in mrep[:8]:
+                if isinstance(it, dict):
+                    lines_r.append(f"• [{esc(str(it.get('i')))}] {esc(shorten(str(it.get('status') or ''), 20))}: {esc(shorten(str(it.get('result') or ''), 90))}")
+            if lines_r:
+                extra += "\n\n📋 <b>Разбор ходов</b>\n" + "\n".join(lines_r)
+        if unhandled:
+            extra += (f"\n⚠️ <b>ИИ не разобрал ход(ы): {', '.join(map(str, unhandled))}.</b> Они остались в очереди — "
+                      "запусти вердикт ещё раз, тогда они обработаются.")
         report = (
             f"⚖️ <b>ВЕРДИКТ · {esc(na)} ↔ {esc(nb)}</b> · ход №{turn} (≈ {days} дн. РП)\n\n"
             f"📅 {rp['full'] or '—'}  ·  ⏱ темп наступления ×{pace:.1f}  ·  🔥 интенсивность {inten}/5\n"
@@ -502,7 +629,7 @@ async def run_verdict(bot, user, wid: int):
             + (f"🗺 <b>Под контролем (всего):</b> {esc(holds)}\n" if holds else "")
             + (f"\n⚔️ Участвовало: {esc(na)} ≈ {engaged_used['A']:,}, {esc(nb)} ≈ {engaged_used['B']:,}".replace(",", " ")
                if engaged_used["A"] or engaged_used["B"] else "")
-            + f"\n📉 <b>Потери</b>\n• {esc(na)}: {esc(_loss_text(loss['A']))}\n• {esc(nb)}: {esc(_loss_text(loss['B']))}\n\n"
+            + extra + f"\n📉 <b>Потери</b>\n• {esc(na)}: {esc(_loss_text(loss['A']))}\n• {esc(nb)}: {esc(_loss_text(loss['B']))}\n\n"
             f"👥 <b>Силы после хода</b>\n{esc(forces)}\n\n🧭 <b>Фронт:</b> {esc(front)}\n\n"
             f"<i>Учтено ходов: {len(moves)}. Сводка опубликована в мировых новостях.</i>"
             + (f"\n<i>Отложено ходов с датой в далёком будущем: {len(future)}.</i>" if future else ""))
