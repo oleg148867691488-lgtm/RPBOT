@@ -22,6 +22,7 @@ from telegram.ext import ContextTypes
 
 import config as C
 import database as db
+import movedate
 import world
 from auth import is_staff
 from events import format_event, publish, schedule_followup, split_headline
@@ -69,6 +70,11 @@ SYSTEM_WAR = (
     "в генеральном сражении 5–10% и больше. НЕ ЗАНИЖАЙ: слишком малые числа для крупных боёв недопустимы; числа целые, "
     "не больше имеющихся сил; отдельно погибшие, раненые, пленные, техника. 6) Силы (forces) обнови с учётом потерь и "
     "подкреплений. 7) Не придумывай ходов, которых игроки не делали; не ходившая сторона обороняется по обстановке. "
+    "10) ХРОНОЛОГИЯ ХОДОВ: ходы даны в порядке их РП-дат (🗓) и применяются СТРОГО по порядку. Каждый ход оценивай на дату, "
+    "в которую он совершён: сезон, погода, снабжение и условия — по дате хода, а не по дате вердикта или команды. К моменту более "
+    "позднего хода результаты более раннего уже наступили: оборона, написанная на зиму, не отменяет и не ослабляет летнее "
+    "наступление задним числом, а действует только на события после своей даты; наступление не теряет силу из-за того, что "
+    "вердикт запрошен позже. Ходы с одной датой или сезоном считай одновременными. В turn_summary изложи события по порядку дат. "
     "9) ОБОРОНА ТОЛЬКО ПО ФАКТАМ: не додумывай обороняющейся стороне войск, укреплений, резервов и готовности на направлении, о которых "
     "нет ни слова в фактах, силах, прошлых ходах и ходах игроков. Если участок не укрепляли и об этом не писали, там только обычная "
     "мирная охрана границы (пограничники, небольшие гарнизоны) и то, что реально записано в силах. Сам факт наступления на участке "
@@ -271,14 +277,28 @@ async def save_move(update: Update, context: ContextTypes.DEFAULT_TYPE, wid: int
         await safe_reply(msg, "❌ Эта война уже завершена или не найдена.")
         return
     country = world.mycountry(user.id) or ""
-    n = await db.arun(db.war_add_move, wid, user.id, user.username or user.first_name or "", country, text[:1500])
+    key, label, src = movedate.parse(text, get_rp_datetime())            # РП-дата хода: из текста («летом», «в июне 1941») или по часам РП
+    last = await db.arun(db.war_last_key, wid)
+    note = ""
+    if key and last and key < last:                                      # прошлое уже обработано: переписать его нельзя
+        key, note = last, " (раньше уже обработанных событий — учтётся после них)"
+    n = await db.arun(db.war_add_move, wid, user.id, user.username or user.first_name or "", country, text[:1500], key, label)
     await safe_reply(msg, f"✅ <b>Ход сохранён</b> в войне {esc(_pair(w))}. Новых ходов в этой войне: <b>{n}</b>.\n"
-                          "Когда все допишут — <code>/war_verdict</code>.")
+                          + (f"🗓 Дата хода по РП: <b>{esc(label)}</b> ({src}){note}. Вердикт применит ходы по этим датам, а не по времени команды.\n" if label else "")
+                          + "Когда все допишут — <code>/war_verdict</code>."),
 
 
 # =====================================================================
 # ВЕРДИКТ
 # =====================================================================
+
+def _mkey(m) -> int:
+    """РП-дата хода (ГГГГММДД) или 0, если её нет."""
+    try:
+        return int(m["rp_key"] or 0)
+    except (KeyError, IndexError, TypeError, ValueError):
+        return 0
+
 
 def _n(v, hi=2_000_000) -> int:
     try:
@@ -326,6 +346,12 @@ async def run_verdict(bot, user, wid: int):
     moves = await db.arun(db.war_pending, wid, 40)
     if not moves:
         return None, "новых ходов нет — сначала запишите ходы (/war)"
+    rp_now = get_rp_datetime()
+    now_key = (rp_now.get("year") or 0) * 10000 + (rp_now.get("month") or 1) * 100 + (rp_now.get("day") or 1)
+    future = [m for m in moves if _mkey(m) and now_key and _mkey(m) > now_key + 10000]     # дальше чем через год РП — рано, ждут своего времени
+    moves = [m for m in moves if m not in future]
+    if not moves:
+        return None, f"все ходы датированы будущим (позже, чем через год по часам РП): {len(future)} — они дождутся своего времени"
     _busy.add(wid)
     try:
         a, b = w["a"], w["b"]
@@ -357,9 +383,13 @@ async def run_verdict(bot, user, wid: int):
             fn = json.loads(w["fnum"] or "{}")
         except ValueError:
             fn = {}
-        lines = [f"[{i}] {m['user_name'] or m['user_id']}" + (f" ({ISO_RU.get(m['country'], m['country'])})" if m["country"] else "")
+        keys = [_mkey(m) for m in moves if _mkey(m)]
+        span = f"{movedate.label_of(min(keys))} — {movedate.label_of(max(keys))}" if keys else (rp["full"] or "не задана")
+        lines = [f"[{i}] 🗓{(m['rp_label'] if 'rp_label' in m.keys() and m['rp_label'] else movedate.label_of(_mkey(m)))} | "
+                 f"{m['user_name'] or m['user_id']}" + (f" ({ISO_RU.get(m['country'], m['country'])})" if m["country"] else "")
                  + f": {shorten(m['text'], 700)}" for i, m in enumerate(moves, 1)]
-        user_msg = (f"Дата РП: {rp['full'] or 'не задана'} (месяц {rp['month'] or '?'}).\n"
+        user_msg = (f"Хронология ходов по РП-датам: {span}. Сейчас по часам РП: {rp['full'] or 'не задана'}. "
+                    "Ходы даны В ПОРЯДКЕ ИХ РП-ДАТ и применяются строго в этом порядке; сезон и погоду бери по дате каждого хода.\n"
                     f"История войны: {shorten(w['summary'], 1500) or 'первый ход'}\n"
                     f"Текущий фронт: {shorten(w['front'], 600) or 'не определён'}\n"
                     f"Силы сторон: {shorten(w['forces'], 500) or 'не заданы — оцени по фактам и ходам'}\n"
@@ -367,7 +397,7 @@ async def run_verdict(bot, user, wid: int):
                     f"Занятые территории: {na} удерживает {', '.join(ctl['A']) or '—'}; {nb} удерживает {', '.join(ctl['B']) or '—'}\n"
                     f"Факты о силах:\n" + ("\n".join(fit_texts(facts, 1000, 200)) or "нет") + "\n"
                     "НОВЫЕ ХОДЫ:\n" + "\n".join(fit_texts(lines, 3600, 760)))
-        raw = await ask("verdict", [{"role": "system", "content": SYSTEM_WAR.format(na=na, nb=nb, allies=allies, days=days, year=rp["year"] or "—")},
+        raw = await ask("verdict", [{"role": "system", "content": SYSTEM_WAR.format(na=na, nb=nb, allies=allies, days=days, year=(max(keys) // 10000 if keys else rp["year"]) or "—")},
                                     {"role": "user", "content": user_msg}], temperature=0.5)
         d = parse_json(raw)
         if not d:
@@ -474,7 +504,8 @@ async def run_verdict(bot, user, wid: int):
                if engaged_used["A"] or engaged_used["B"] else "")
             + f"\n📉 <b>Потери</b>\n• {esc(na)}: {esc(_loss_text(loss['A']))}\n• {esc(nb)}: {esc(_loss_text(loss['B']))}\n\n"
             f"👥 <b>Силы после хода</b>\n{esc(forces)}\n\n🧭 <b>Фронт:</b> {esc(front)}\n\n"
-            f"<i>Учтено ходов: {len(moves)}. Сводка опубликована в мировых новостях.</i>")
+            f"<i>Учтено ходов: {len(moves)}. Сводка опубликована в мировых новостях.</i>"
+            + (f"\n<i>Отложено ходов с датой в далёком будущем: {len(future)}.</i>" if future else ""))
         return report, None
     except Exception:
         log.exception("Ошибка вердикта по войне")

@@ -805,7 +805,8 @@ def _create_extra_tables():
     for stmt in ("ALTER TABLE war_state ADD COLUMN control TEXT DEFAULT ''", "ALTER TABLE war_state ADD COLUMN fnum TEXT DEFAULT ''",
                  "ALTER TABLE secrets ADD COLUMN source TEXT DEFAULT 'rp'", "ALTER TABLE agents ADD COLUMN dormant_until REAL DEFAULT 0",
                  "ALTER TABLE agents ADD COLUMN name TEXT DEFAULT ''", "ALTER TABLE agents ADD COLUMN bio TEXT DEFAULT ''",
-                 "ALTER TABLE agents ADD COLUMN skills TEXT DEFAULT ''", "ALTER TABLE agents ADD COLUMN loyalty INTEGER DEFAULT 50"):
+                 "ALTER TABLE agents ADD COLUMN skills TEXT DEFAULT ''", "ALTER TABLE agents ADD COLUMN loyalty INTEGER DEFAULT 50",
+                 "ALTER TABLE war_moves ADD COLUMN rp_key INTEGER DEFAULT 0", "ALTER TABLE war_moves ADD COLUMN rp_label TEXT DEFAULT ''"):
         try:
             execute(stmt)
         except Exception:
@@ -869,15 +870,22 @@ def war_get(war_id: int):
     return rows[0] if rows else None
 
 
-def war_add_move(war_id, user_id, user_name, country, text) -> int:
+def war_add_move(war_id, user_id, user_name, country, text, rp_key: int = 0, rp_label: str = "") -> int:
     with _lock:
-        execute("INSERT INTO war_moves (war_id, user_id, user_name, country, text, ts) VALUES (?, ?, ?, ?, ?, ?)",
-                (war_id, user_id, user_name, country, text, _now()))
+        execute("INSERT INTO war_moves (war_id, user_id, user_name, country, text, ts, rp_key, rp_label) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (war_id, user_id, user_name, country, text, _now(), rp_key, rp_label))
         return war_pending_count(war_id)
 
 
+def war_last_key(war_id: int) -> int:
+    """РП-дата последнего уже обработанного хода этой войны (0 — ещё не было)."""
+    rows = execute("SELECT MAX(rp_key) AS k FROM war_moves WHERE war_id = ? AND processed = 1", (war_id,))
+    return (rows[0]["k"] or 0) if rows else 0
+
+
 def war_pending(war_id: int, limit: int = 40) -> list:
-    return execute("SELECT * FROM war_moves WHERE war_id = ? AND processed = 0 ORDER BY id ASC LIMIT ?", (war_id, limit))
+    """Необработанные ходы в порядке РП-дат (ход без даты — по порядку записи)."""
+    return execute("SELECT * FROM war_moves WHERE war_id = ? AND processed = 0 ORDER BY rp_key ASC, id ASC LIMIT ?", (war_id, limit))
 
 
 def war_pending_count(war_id: int) -> int:
