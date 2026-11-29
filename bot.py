@@ -29,6 +29,7 @@ import events
 import agency
 import access
 import agencyui
+import history
 import referendum
 import aiwars
 import currencies
@@ -227,6 +228,7 @@ def main():
     app.add_handler(CommandHandler("unban", access.unban_command))
     app.add_handler(CommandHandler("access", access.access_command))
     app.add_handler(CommandHandler("allowchat", access.allowchat_command))
+    app.add_handler(CommandHandler("history", history.history_command))
     app.add_handler(CommandHandler("strict", gc.strict_command))
     app.add_handler(CommandHandler("aiwar", aiwars.aiwar_command))
     app.add_handler(CommandHandler("reach", aiwars.reach_command))
