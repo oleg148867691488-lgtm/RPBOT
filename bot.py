@@ -19,7 +19,7 @@ from flask import Flask
 from telegram import BotCommand, Update
 from telegram.error import Conflict, NetworkError
 from telegram.ext import (
-    Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters,
+    Application, CallbackQueryHandler, ChatMemberHandler, CommandHandler, ContextTypes, MessageHandler, TypeHandler, filters,
 )
 
 import commands as cmd
@@ -27,6 +27,7 @@ import config as C
 import database as db
 import events
 import agency
+import access
 import agencyui
 import referendum
 import aiwars
@@ -219,6 +220,13 @@ def main():
     app.add_handler(CommandHandler(["rollback", "otkat"], gc.rollback_command))
     app.add_handler(CommandHandler(["rollbackpost", "otkatpost"], gc.rollbackpost_command))
     app.add_handler(CommandHandler("autosecret", gc.autosecret_command))
+    app.add_handler(TypeHandler(Update, access.gate), group=-1)                       # сначала проверка: бан, флуд, мут/членство в группе
+    app.add_handler(ChatMemberHandler(access.on_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
+    app.add_handler(ChatMemberHandler(access.on_chat_member, ChatMemberHandler.CHAT_MEMBER))
+    app.add_handler(CommandHandler("ban", access.ban_command))
+    app.add_handler(CommandHandler("unban", access.unban_command))
+    app.add_handler(CommandHandler("access", access.access_command))
+    app.add_handler(CommandHandler("allowchat", access.allowchat_command))
     app.add_handler(CommandHandler("strict", gc.strict_command))
     app.add_handler(CommandHandler("aiwar", aiwars.aiwar_command))
     app.add_handler(CommandHandler("reach", aiwars.reach_command))
@@ -279,7 +287,7 @@ def main():
     app.add_handler(CallbackQueryHandler(cmd.menu_callback, pattern=r"^menu_"))
     app.add_error_handler(error_handler)
 
-    app.run_polling(allowed_updates=["message", "callback_query"], drop_pending_updates=True)
+    app.run_polling(allowed_updates=["message", "callback_query", "my_chat_member", "chat_member"], drop_pending_updates=True)
 
 
 if __name__ == "__main__":
