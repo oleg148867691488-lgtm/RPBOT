@@ -1,12 +1,9 @@
 """
 MOVEDATE.PY — РП-дата хода в войне.
 
-Чтобы игроки не играли со временем, каждый ход получает РП-дату:
-  • если в тексте хода названы сезон, месяц, число или год («летом», «в июне 1941», «15 марта»), берётся она;
-  • сезон или месяц без года — ближайшее такое время НЕ РАНЬШЕ момента публикации (так «летом наступаю» и «зимой обороняюсь»
-    встают в порядке «лето, потом зима»);
-  • дат нет — берётся РП-время в момент публикации хода.
-Вердикт потом применяет ходы строго по этим датам, а не по времени запуска команды.
+Чтобы игроки не играли со временем, дата хода — это РП-время в момент, когда ход написан (написал в 16:00 по часам РП — значит
+ход совершён в эту РП-дату). Годы, сезоны и даты внутри текста хода («в 2005 году», «зимой») дату хода НЕ меняют: это рассказ или планы.
+Вердикт применяет ходы строго по этим датам, а не по времени запуска команды.
 Сдвинуть ход в уже обработанное прошлое нельзя: такой ход считается совершённым после последних обработанных событий.
 """
 import re
@@ -47,35 +44,19 @@ def _next_in(months: tuple, cur: tuple):
     return cur
 
 
+def mentioned_year(text: str):
+    """Год, названный в тексте хода (для пояснения игроку); на дату хода он НЕ влияет."""
+    return _find_year((text or "").lower())
+
+
 def parse(text: str, base: dict):
-    """(ключ ГГГГММДД, подпись, откуда). base — РП-дата в момент публикации: {'year','month','day'}."""
-    cur = (int(base.get("year") or 0), int(base.get("month") or 1), int(base.get("day") or 1))
-    if not cur[0]:
+    """(ключ ГГГГММДД, подпись, откуда). Дата хода — РП-время в момент написания; даты и годы внутри текста её не меняют
+    (написал в 2007 «в 2005 году» — ход всё равно 2007-го)."""
+    y, m, d = int(base.get("year") or 0), int(base.get("month") or 1), int(base.get("day") or 1)
+    if not y:
         return 0, "", ""
-    low = text.lower()
-    year = _find_year(low)
-    mon = _MONTH_RE.search(low)
-    if mon and _month_of(mon.group(2)):
-        mm, dd = _month_of(mon.group(2)), (int(mon.group(1)) if mon.group(1) and 1 <= int(mon.group(1)) <= 31 else 0)
-        if year:
-            y = year
-        else:
-            y = cur[0] if mm >= cur[1] else cur[0] + 1
-        d = dd or (cur[2] if (y, mm) == (cur[0], cur[1]) else 15)
-        return y * 10000 + mm * 100 + min(d, 28 if mm == 2 else 30 if mm in (4, 6, 9, 11) else 31), \
-            (f"{dd:02d}.{mm:02d}.{y}" if dd else f"{_MONTH_NAMES[mm - 1]} {y}"), "из текста"
-    for pat, name, months, center in _SEASONS:
-        if re.search(pat, low):
-            if year:
-                y, mm, d = year, center, 15
-            else:
-                y, mm, d = _next_in(months, cur)
-            return y * 10000 + mm * 100 + d, f"{name} {y}", "из текста"
-    if year:
-        if year == cur[0]:
-            return year * 10000 + cur[1] * 100 + cur[2], f"{cur[2]:02d}.{cur[1]:02d}.{year}", "из текста"
-        return year * 10000 + 101, f"{year} год", "из текста"
-    return cur[0] * 10000 + cur[1] * 100 + cur[2], f"{cur[2]:02d}.{cur[1]:02d}.{cur[0]}", "по часам РП"
+    label = base.get("full") or f"{d:02d}.{m:02d}.{y}"
+    return y * 10000 + m * 100 + d, label, "по времени написания"
 
 
 def label_of(key: int) -> str:
