@@ -166,7 +166,13 @@ async def decide(bot, e, rp: dict, force: bool = False) -> dict:
             f"<b>{esc(head)}</b>\n<blockquote>{esc(body)}</blockquote>"
             + ("\n<i>В этом мире всё пошло иначе, чем в учебниках.</i>" if d["decision"] == "modified" else ""))
     from events import publish
-    await publish(bot, html, skip_market=True)
+    photo = None
+    if d["decision"] == "happens":                                      # у изменённых событий участники другие — фото из истории не подойдёт
+        import wikiphoto
+        photo = await wikiphoto.find(eid)
+        if photo:
+            html += "\n<i>📷 Википедия</i>"
+    await publish(bot, html, skip_market=True, photo=photo)
     return rec
 
 
@@ -215,6 +221,9 @@ async def history_command(update, context):
     st = state()
     if a[:1] in (["on"], ["off"]):
         await db.arun(db.set_setting, "history_on", a[0])
+    elif a[:2] in (["photo", "on"], ["photo", "off"]):
+        await db.arun(db.set_setting, "history_photo", a[1])
+        await db.arun(db.set_setting, "events_photo", a[1])
     elif a[:1] == ["list"]:
         rows = sorted(st["done"].items(), key=lambda kv: -kv[1].get("ts", 0))[:12]
         await safe_reply(msg, "📜 <b>Решения по историческим событиям</b>\n" + ("\n".join(
@@ -253,4 +262,4 @@ async def history_command(update, context):
                           f"Режим: <b>{'включён' if enabled() else 'выключен'}</b> (работает, если включены события мира)\n"
                           f"В каталоге: <b>{len(H)}</b> · решено: <b>{len(done)}</b> (случилось {cnt['happens']}, изменено {cnt['modified']}, отменено {cnt['cancelled']})\n"
                           f"РП-месяц сейчас: <b>{now_key() // 100}-{now_key() % 100:02d}</b>\n\n"
-                          "<code>/history on|off</code> · <code>list</code> · <code>next</code> · <code>force ID</code> · <code>reset ID|all</code>")
+                          f"<code>/history on|off</code> · <code>photo on|off</code> (фото из Википедии в новостях: {'вкл' if db.get_setting('history_photo', 'on') != 'off' else 'выкл'}) · <code>list</code> · <code>next</code> · <code>force ID</code> · <code>reset ID|all</code>")

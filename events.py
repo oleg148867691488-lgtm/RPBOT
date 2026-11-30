@@ -23,6 +23,7 @@ import config as C
 import aiwars
 import currencies
 import marketfx
+import wikiphoto
 import database as db
 import world
 from handlers import normal_tag_names, world_target
@@ -417,15 +418,24 @@ def format_event(kind: str, isos: list, rp: dict, head: str, body: str, market_l
     return out
 
 
-async def publish(bot, html_text: str, chat_id: int = None, thread_id: int = 0, skip_market: bool = False) -> bool:
+async def publish(bot, html_text: str, chat_id: int = None, thread_id: int = 0, skip_market: bool = False, photo: str = None) -> bool:
     is_world = chat_id is None
     if chat_id is None:
         chat_id, thread_id = world_target()
     if not chat_id:
         return False
     try:
-        await bot.send_message(chat_id=chat_id, text=html_text, parse_mode=ParseMode.HTML,
-                               message_thread_id=thread_id or None)
+        sent = False
+        if photo and len(html_text) <= 1000:                  # подпись к фото — не длиннее 1024 символов
+            try:
+                await bot.send_photo(chat_id=chat_id, photo=photo, caption=html_text, parse_mode=ParseMode.HTML,
+                                     message_thread_id=thread_id or None)
+                sent = True
+            except Exception as e:                            # Telegram не смог скачать картинку — отправим новость текстом
+                log.warning("Фото к событию не отправилось (%s), шлю текстом", type(e).__name__)
+        if not sent:
+            await bot.send_message(chat_id=chat_id, text=html_text, parse_mode=ParseMode.HTML,
+                                   message_thread_id=thread_id or None)
         if is_world:
             import worldhooks
             worldhooks.schedule(bot, html_text, skip_market)  # рынок, референдумы и вассалитет реагируют на новость
@@ -547,7 +557,12 @@ async def create_event(bot, kind: str = None, isos: list = None, announce: bool 
 
     html_text = format_event(kind, isos, rp, head, body, market_line)
     skip_market = bool(locals().get("explicit"))              # цифры админа уже применены — рынок по тексту повторно не двигаем
-    posted = await publish(bot, html_text, skip_market=skip_market) if announce else False
+    photo = None
+    if announce and kind in wikiphoto.PHOTO_KINDS and isos:           # обычное событие: общее фото столицы из Википедии
+        photo = await wikiphoto.find_city(isos[0])
+        if photo:
+            html_text += "\n<i>📷 Википедия</i>"
+    posted = await publish(bot, html_text, skip_market=skip_market, photo=photo) if announce else False
     schedule_followup(kind, isos, sev)
     return {"kind": kind, "isos": isos, "head": head, "body": body, "sev": sev, "posted": posted, "html": html_text}
 
