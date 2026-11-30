@@ -37,6 +37,7 @@ WIKI = {
     "dotcom": "Пузырь доткомов", "crisis_2008": "Мировой финансовый кризис (2008—2009)", "arab_spring": "Арабская весна",
     "brexit": "Референдум о членстве Великобритании в Европейском союзе (2016)",
     # не кровавые сюжеты: берётся только главное фото статьи (его выбирает сама Википедия: общий вид, без пострадавших)
+    "boxer": "Ихэтуаньское восстание", "carnation": "Революция гвоздик", "velvet": "Бархатная революция", "reunification": "Объединение Германии",
     "pearl": "Нападение на Пёрл-Харбор", "sept11": "Террористические акты 11 сентября 2001 года",
     "chernobyl": "Авария на Чернобыльской АЭС", "fukushima": "Авария на АЭС «Фукусима-1»", "katrina": "Ураган «Катрина»",
 }
@@ -47,6 +48,31 @@ NO_PHOTO = {"sarajevo", "mukden", "marco_polo", "korea_1950", "six_day", "israel
 
 def enabled() -> bool:
     return db.get_setting("history_photo", "on") != "off"
+
+
+async def _fetch(title: str):
+    """(HTTP-статус, ссылка на фото или None). Редиректы Википедии (переименованные статьи) обязательно проходим."""
+    url = API + quote(title.replace(" ", "_"), safe="()_,—-")
+    resp = await get_client().get(url, headers=UA, timeout=10.0, follow_redirects=True)
+    return resp.status_code, (_pick(resp.json()) if resp.status_code == 200 else None)
+
+
+async def _lookup(key: str, title: str):
+    """Фото по названию статьи с кэшем. Запоминаем только твёрдые ответы (есть фото или статьи/картинки нет); сбои не кэшируем."""
+    cache = world._load("wiki_cache", {})
+    if key in cache:
+        return cache[key] or None
+    try:
+        status, url = await _fetch(title)
+    except Exception as e:
+        log.warning("Википедия: запрос «%s» не удался (%s)", title, type(e).__name__)
+        return None
+    if status not in (200, 404):
+        log.warning("Википедия: «%s» вернула HTTP %s — попробуем позже", title, status)
+        return None
+    cache[key] = url or ""
+    await db.arun(db.set_setting, "wiki_cache", json.dumps(cache, ensure_ascii=False))
+    return url
 
 
 def _pick(data: dict):
@@ -66,20 +92,7 @@ async def find(eid: str):
     """Ссылка на фото события или None."""
     if not enabled() or eid in NO_PHOTO or eid not in WIKI:
         return None
-    cache = world._load("wiki_cache", {})
-    if eid in cache:
-        return cache[eid] or None
-    url = None
-    try:
-        resp = await get_client().get(API + quote(WIKI[eid].replace(" ", "_"), safe="()_,—"), headers=UA, timeout=10.0)
-        if resp.status_code == 200:
-            url = _pick(resp.json())
-    except Exception as e:
-        log.warning("Википедия недоступна: %s", type(e).__name__)
-        return None                                            # сбой не кэшируем — попробуем в другой раз
-    cache[eid] = url or ""
-    await db.arun(db.set_setting, "wiki_cache", json.dumps(cache, ensure_ascii=False))
-    return url
+    return await _lookup(eid, WIKI[eid])
 
 
 # ---------------------------------------------------------------- обычные события: фото столицы страны
@@ -126,18 +139,39 @@ async def find_city(iso: str):
     title = CAPITALS.get(iso)
     if not title or not events_enabled():
         return None
-    key = f"cap_{iso}"
-    cache = world._load("wiki_cache", {})
-    if key in cache:
-        return cache[key] or None
-    url = None
+    return await _lookup(f"cap_{iso}", title)
+
+
+async def wikitest_command(update, context):
+    """/wikitest Страна или id события — диагностика: где именно пропадает фото (Википедия, картинка, отправка в Telegram)."""
+    from auth import is_staff
+    from tg import safe_reply
+    from worldbank import ISO_RU, find_countries
+    msg = update.effective_message
+    if not is_staff(update.effective_user.id):
+        return
+    arg = " ".join(context.args or []).strip()
+    if arg in WIKI:
+        title, kind = WIKI[arg], f"событие {arg}"
+    else:
+        iso = (find_countries(arg) or [None])[0]
+        title, kind = CAPITALS.get(iso), f"столица: {ISO_RU.get(iso, arg)}"
+    if not title:
+        await safe_reply(msg, "Пример: <code>/wikitest Германия</code> или <code>/wikitest yalta</code>")
+        return
+    lines = [f"🔎 <b>{kind}</b>", f"Статья: {title}"]
     try:
-        resp = await get_client().get(API + quote(title.replace(" ", "_"), safe="()_,—-"), headers=UA, timeout=10.0)
-        if resp.status_code == 200:
-            url = _pick(resp.json())
+        status, url = await _fetch(title)
+        lines.append(f"Википедия: HTTP <b>{status}</b>")
+        lines.append(f"Фото: {url or 'нет подходящей картинки (карта, схема или её нет)'}")
     except Exception as e:
-        log.warning("Википедия недоступна: %s", type(e).__name__)
-        return None
-    cache[key] = url or ""
-    await db.arun(db.set_setting, "wiki_cache", json.dumps(cache, ensure_ascii=False))
-    return url
+        await safe_reply(msg, "\n".join(lines + [f"❌ Запрос не удался: {type(e).__name__}. Скорее всего с сервера бота нет доступа к wikipedia.org."]))
+        return
+    if url:
+        try:
+            await context.bot.send_photo(chat_id=msg.chat.id, photo=url, caption="Проверка отправки фото")
+            lines.append("Telegram: ✅ фото отправилось")
+        except Exception as e:
+            lines.append(f"Telegram: ❌ не смог отправить ({type(e).__name__}: {e})")
+    lines.append(f"Фото в новостях: <b>{'включены' if enabled() and events_enabled() else 'выключены'}</b>")
+    await safe_reply(msg, "\n".join(lines))

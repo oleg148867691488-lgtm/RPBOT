@@ -221,6 +221,8 @@ async def history_command(update, context):
     st = state()
     if a[:1] in (["on"], ["off"]):
         await db.arun(db.set_setting, "history_on", a[0])
+    elif a[:2] == ["photo", "reset"]:                       # забыть сохранённые ответы Википедии (в том числе «нет фото»)
+        await db.arun(db.set_setting, "wiki_cache", "{}")
     elif a[:2] in (["photo", "on"], ["photo", "off"]):
         await db.arun(db.set_setting, "history_photo", a[1])
         await db.arun(db.set_setting, "events_photo", a[1])
