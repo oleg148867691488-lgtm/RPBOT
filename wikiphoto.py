@@ -11,13 +11,16 @@ import logging
 import re
 from urllib.parse import quote
 
+import config as C
 import database as db
 import world
 from netclient import get_client
 
 log = logging.getLogger(__name__)
 API = "https://ru.wikipedia.org/api/rest_v1/page/summary/"
-UA = {"User-Agent": "RPBOT/1.0 (hobby roleplay bot; Telegram)"}
+# правила Викимедиа: «название/версия (контакт) библиотека». Без контакта часть запросов получает 403
+UA = {"User-Agent": f"RPBOT/1.0 ({C.WIKI_CONTACT}) python-httpx", "Accept": "application/json"}
+ACTION = "https://ru.wikipedia.org/w/api.php"
 GOOD_EXT = re.compile(r"\.(?:jpe?g|png|webp)(?:\?|$)", re.I)
 
 # id события → название статьи в русской Википедии
@@ -54,7 +57,25 @@ async def _fetch(title: str):
     """(HTTP-статус, ссылка на фото или None). Редиректы Википедии (переименованные статьи) обязательно проходим."""
     url = API + quote(title.replace(" ", "_"), safe="()_,—-")
     resp = await get_client().get(url, headers=UA, timeout=10.0, follow_redirects=True)
-    return resp.status_code, (_pick(resp.json()) if resp.status_code == 200 else None)
+    if resp.status_code == 200:
+        return 200, _pick(resp.json())
+    if resp.status_code in (403, 429, 500, 502, 503):                 # запасной путь: обычный API Википедии (у него другие лимиты)
+        r2 = await get_client().get(ACTION, headers=UA, timeout=10.0, follow_redirects=True, params={
+            "action": "query", "format": "json", "prop": "pageimages", "piprop": "original|thumbnail", "pithumbsize": 960,
+            "redirects": 1, "titles": title})
+        if r2.status_code == 200:
+            pages = (r2.json().get("query") or {}).get("pages") or {}
+            for p in pages.values():
+                if "missing" in p:
+                    return 404, None
+                for key in ("original", "thumbnail"):
+                    src = (p.get(key) or {}).get("source") or ""
+                    if src and GOOD_EXT.search(src) and not (key == "original" and (p[key].get("width") or 0) > 3000):
+                        return 200, src
+                return 200, None
+            return 200, None
+        return r2.status_code, None
+    return resp.status_code, None
 
 
 async def _lookup(key: str, title: str):
@@ -163,6 +184,9 @@ async def wikitest_command(update, context):
     try:
         status, url = await _fetch(title)
         lines.append(f"Википедия: HTTP <b>{status}</b>")
+        if status in (403, 429):
+            lines.append("ℹ️ Википедия отклонила запрос и с запасного пути. Задай WIKI_CONTACT (твоя почта или сайт) в переменных окружения бота "
+                         "и перезапусти; если не поможет, возможно, IP сервера у неё в блоке (частое дело у хостингов).")
         lines.append(f"Фото: {url or 'нет подходящей картинки (карта, схема или её нет)'}")
     except Exception as e:
         await safe_reply(msg, "\n".join(lines + [f"❌ Запрос не удался: {type(e).__name__}. Скорее всего с сервера бота нет доступа к wikipedia.org."]))

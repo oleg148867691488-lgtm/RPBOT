@@ -143,3 +143,6 @@ INTEL_COOLDOWN_PLAYER = _float("INTEL_COOLDOWN_PLAYER", 300.0)
 INTEL_COOLDOWN_STAFF = _float("INTEL_COOLDOWN_STAFF", 20.0)
 INTEL_LIMIT_PLAYER = _int("INTEL_LIMIT_PLAYER", 5)
 INTEL_LIMIT_STAFF = _int("INTEL_LIMIT_STAFF", 30)
+
+# Википедия требует в User-Agent контакт (сайт или почту), иначе отвечает 403. Можно задать свой: WIKI_CONTACT=you@example.com
+WIKI_CONTACT = os.getenv("WIKI_CONTACT", "https://github.com/oleg148867691488-lgtm/RPBOT")
