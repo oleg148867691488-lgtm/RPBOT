@@ -426,12 +426,16 @@ async def publish(bot, html_text: str, chat_id: int = None, thread_id: int = 0, 
         return False
     try:
         sent = False
-        if photo and len(html_text) <= 1000:                  # подпись к фото — не длиннее 1024 символов
+        if photo:
+            vis = len(re.sub(r"<[^>]+>", "", html_text))                # лимит подписи считается по видимому тексту, без тегов
             try:
-                await bot.send_photo(chat_id=chat_id, photo=photo, caption=html_text, parse_mode=ParseMode.HTML,
-                                     message_thread_id=thread_id or None)
-                sent = True
-            except Exception as e:                            # Telegram не смог скачать картинку — отправим новость текстом
+                if vis <= 1000:
+                    await bot.send_photo(chat_id=chat_id, photo=photo, caption=html_text, parse_mode=ParseMode.HTML,
+                                         message_thread_id=thread_id or None)
+                    sent = True
+                else:                                                  # длинная новость: сначала фото, затем весь текст отдельным сообщением
+                    await bot.send_photo(chat_id=chat_id, photo=photo, message_thread_id=thread_id or None)
+            except Exception as e:                                     # Telegram не смог скачать картинку — отправим новость текстом
                 log.warning("Фото к событию не отправилось (%s), шлю текстом", type(e).__name__)
         if not sent:
             await bot.send_message(chat_id=chat_id, text=html_text, parse_mode=ParseMode.HTML,
@@ -558,10 +562,14 @@ async def create_event(bot, kind: str = None, isos: list = None, announce: bool 
     html_text = format_event(kind, isos, rp, head, body, market_line)
     skip_market = bool(locals().get("explicit"))              # цифры админа уже применены — рынок по тексту повторно не двигаем
     photo = None
-    if announce and kind in wikiphoto.PHOTO_KINDS and isos:           # обычное событие: общее фото столицы из Википедии
+    if announce and isos and (kind in wikiphoto.PHOTO_KINDS or (kind in wikiphoto.VIOLENT_KINDS and wikiphoto.violent_enabled())):   # общее фото столицы из Википедии
         photo = await wikiphoto.find_city(isos[0])
         if photo:
             html_text += "\n<i>📷 Википедия</i>"
+        else:
+            log.info("Фото к событию %s (%s) не найдено: нет столицы в таблице, картинки в статье или Википедия недоступна", kind, isos[0])
+    elif announce:
+        log.info("Фото к событию %s не прикладываю: этот вид событий идёт без фото", kind)
     posted = await publish(bot, html_text, skip_market=skip_market, photo=photo) if announce else False
     schedule_followup(kind, isos, sev)
     return {"kind": kind, "isos": isos, "head": head, "body": body, "sev": sev, "posted": posted, "html": html_text}

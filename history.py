@@ -221,6 +221,8 @@ async def history_command(update, context):
     st = state()
     if a[:1] in (["on"], ["off"]):
         await db.arun(db.set_setting, "history_on", a[0])
+    elif a[:2] == ["photo", "violent"] and len(a) > 2 and a[2] in ("on", "off"):
+        await db.arun(db.set_setting, "photo_violent", a[2])
     elif a[:2] == ["photo", "reset"]:                       # забыть сохранённые ответы Википедии (в том числе «нет фото»)
         await db.arun(db.set_setting, "wiki_cache", "{}")
     elif a[:2] in (["photo", "on"], ["photo", "off"]):
@@ -264,4 +266,4 @@ async def history_command(update, context):
                           f"Режим: <b>{'включён' if enabled() else 'выключен'}</b> (работает, если включены события мира)\n"
                           f"В каталоге: <b>{len(H)}</b> · решено: <b>{len(done)}</b> (случилось {cnt['happens']}, изменено {cnt['modified']}, отменено {cnt['cancelled']})\n"
                           f"РП-месяц сейчас: <b>{now_key() // 100}-{now_key() % 100:02d}</b>\n\n"
-                          f"<code>/history on|off</code> · <code>photo on|off</code> (фото из Википедии в новостях: {'вкл' if db.get_setting('history_photo', 'on') != 'off' else 'выкл'}) · <code>list</code> · <code>next</code> · <code>force ID</code> · <code>reset ID|all</code>")
+                          f"<code>/history on|off</code> · <code>photo violent on|off</code> (фото к терактам, войнам и катастрофам: {'вкл' if db.get_setting('photo_violent', 'on') != 'off' else 'выкл'}) · <code>photo on|off</code> (фото из Википедии в новостях: {'вкл' if db.get_setting('history_photo', 'on') != 'off' else 'выкл'}) · <code>list</code> · <code>next</code> · <code>force ID</code> · <code>reset ID|all</code>")

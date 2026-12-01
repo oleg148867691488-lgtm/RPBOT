@@ -53,6 +53,11 @@ def enabled() -> bool:
     return db.get_setting("history_photo", "on") != "off"
 
 
+def violent_enabled() -> bool:
+    """Фото к терактам, войнам и катастрофам (по умолчанию включены). Берётся только главное фото статьи, а оно у Википедии обычно без пострадавших."""
+    return db.get_setting("photo_violent", "on") != "off"
+
+
 async def _fetch(title: str):
     """(HTTP-статус, ссылка на фото или None). Редиректы Википедии (переименованные статьи) обязательно проходим."""
     url = API + quote(title.replace(" ", "_"), safe="()_,—-")
@@ -109,11 +114,32 @@ def _pick(data: dict):
     return None
 
 
+# статьи для событий «тяжёлых» сюжетов (теракты, войны, катастрофы) — используются, если включено /history photo violent on
+WIKI_VIOLENT = {
+    "sarajevo": "Сараевское убийство", "mukden": "Мукденский инцидент", "marco_polo": "Инцидент на мосту Марко Поло",
+    "korea_1950": "Корейская война", "six_day": "Шестидневная война", "israel_1948": "Первая арабо-израильская война",
+    "kuwait": "Вторжение Ирака в Кувейт", "afghan_1979": "Афганская война (1979—1989)", "tonkin": "Тонкинский инцидент",
+    "madrid": "Террористические акты в Мадриде 11 марта 2004 года", "paris_2015": "Террористические акты в Париже 13 ноября 2015 года",
+    "crocus": "Теракт в «Крокус Сити Холле»", "tsunami_2004": "Землетрясение в Индийском океане (2004)", "haiti_2010": "Землетрясение на Гаити (2010)",
+    "covid": "Пандемия COVID-19", "spanish_civil": "Гражданская война в Испании", "hungary_1956": "Венгерское восстание 1956 года",
+    "suez": "Суэцкий кризис", "saigon": "Падение Сайгона", "beirut_2020": "Взрыв в порту Бейрута", "flu_1918": "Испанский грипп",
+    "ebola": "Эпидемия лихорадки Эбола в Западной Африке", "turkey_quake": "Землетрясение в Турции и Сирии (2023)",
+    "deepwater": "Взрыв на нефтяной платформе Deepwater Horizon", "taliban_2021": "Взятие Кабула (2021)",
+}
+# виды обычных событий с насилием или бедствием: к ним прикладывается общий вид столицы (без людей), если включено violent
+VIOLENT_KINDS = {"terror", "attack", "military", "war", "coup", "incident", "shock", "disaster", "pandemic", "refugees", "crime",
+                 "infra_hit", "blockade", "drills", "spy", "death", "industrial"}
+
+
 async def find(eid: str):
     """Ссылка на фото события или None."""
-    if not enabled() or eid in NO_PHOTO or eid not in WIKI:
+    if not enabled():
         return None
-    return await _lookup(eid, WIKI[eid])
+    if eid in WIKI and eid not in NO_PHOTO:
+        return await _lookup(eid, WIKI[eid])
+    if eid in WIKI_VIOLENT and violent_enabled():
+        return await _lookup(eid, WIKI_VIOLENT[eid])
+    return None
 
 
 # ---------------------------------------------------------------- обычные события: фото столицы страны
@@ -148,7 +174,8 @@ CAPITALS = {
 }
 # виды событий, к которым уместно общее фото города (без насилия, пострадавших и толпы)
 PHOTO_KINDS = {"diplomacy", "alliance", "market", "election", "trade_war", "sport", "culture", "tech", "space", "energy", "harvest",
-               "boom", "recession", "aid", "holiday", "discovery", "deposit", "referendum", "embassy", "leak", "decree"}
+               "boom", "recession", "aid", "holiday", "discovery", "deposit", "referendum", "embassy", "leak", "decree",
+               "protest", "strike", "propaganda", "corruption", "cyber", "blackout", "separatism"}
 
 
 def events_enabled() -> bool:
