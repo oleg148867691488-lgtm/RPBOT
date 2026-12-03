@@ -29,6 +29,7 @@ import events
 import agency
 import access
 import agencyui
+import ownerpanel
 import history
 import wikiphoto
 import referendum
@@ -287,6 +288,7 @@ def main():
     app.add_handler(CallbackQueryHandler(ui.ui_callback, pattern=r"^ui:"))
     app.add_handler(CallbackQueryHandler(agencyui.callback, pattern=r"^ag:"))
     app.add_handler(CallbackQueryHandler(aiwars.callback, pattern=r"^aw:"))
+    app.add_handler(CallbackQueryHandler(ownerpanel.callback, pattern=r"^ow:"))
     app.add_handler(CallbackQueryHandler(wars.war_callback, pattern=r"^war:"))
     app.add_handler(CallbackQueryHandler(cmd.menu_callback, pattern=r"^menu_"))
     app.add_error_handler(error_handler)

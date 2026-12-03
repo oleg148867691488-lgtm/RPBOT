@@ -10,6 +10,7 @@ ACCESS.PY — кто может пользоваться ботом.
 """
 import json
 import logging
+import re
 import time
 from collections import defaultdict, deque
 
@@ -19,6 +20,7 @@ from telegram.ext import ApplicationHandlerStop, ContextTypes
 
 import config as C
 import database as db
+import world
 from auth import _bot_admin_ids, is_staff
 from handlers import facts_target, world_target
 from textutils import esc
@@ -30,6 +32,13 @@ FLOOD_N, FLOOD_SEC = 8, 10
 BLOCK_STEPS = (600, 3600, 86400)             # паузы при повторных нарушениях
 TTL_OK, TTL_BAD = 180, 45                     # как долго помним результат проверки членства (плохой — меньше, чтобы после размута быстро пустило)
 _cache, _hits, _block, _strikes, _told = {}, defaultdict(lambda: deque(maxlen=30)), {}, defaultdict(int), {}
+_ocache = {}                                   # чат → (когда проверили, есть ли в нём разработчик)
+FREE_CMDS = {"start", "help", "menu", "mycountry"}               # команды, доступные без выбранной страны
+FREE_CALLBACKS = ("ui:home", "ui:hp", "ow:")
+
+
+def _dev() -> str:
+    return "@" + C.DEVELOPER_USERNAME
 
 
 def _ids(key: str) -> set:
@@ -61,6 +70,24 @@ def banned() -> set:
     return _ids("banned_users")
 
 
+async def owner_present(bot, cid: int) -> bool:
+    """Состоит ли в группе разработчик (или другой владелец). Результат помним 10 минут."""
+    c = _ocache.get(cid)
+    if c and time.time() - c[0] < 600:
+        return c[1]
+    ok = False
+    for oid in C.OWNER_IDS:
+        try:
+            m = await bot.get_chat_member(cid, oid)
+        except Exception:
+            continue
+        if m.status in ("creator", "administrator", "member") or (m.status == "restricted" and getattr(m, "is_member", True)):
+            ok = True
+            break
+    _ocache[cid] = (time.time(), ok)
+    return ok
+
+
 async def member_state(bot, uid: int) -> str:
     """ok | muted | out. Сбой проверки = ok (не запираем людей из-за ошибок Telegram)."""
     now = time.time()
@@ -70,6 +97,8 @@ async def member_state(bot, uid: int) -> str:
     chats = main_chats()
     if not chats:
         return "ok"
+    with_owner = [c for c in chats if await owner_present(bot, c)]      # «одна группа с разработчиком»: считаются группы, где он есть
+    chats = with_owner or chats
     states = []
     for cid in chats:
         try:
@@ -110,19 +139,28 @@ def _flooding(uid: int) -> int:
     return 0
 
 
-async def _deny(update: Update, text: str, loud: bool = True):
+async def _deny(update: Update, text: str, reason: str = "x", loud: bool = True):
     """Один раз в 10 минут объясняем причину, дальше молчим."""
-    uid = update.effective_user.id
-    if loud and time.time() - _told.get(uid, 0) > 600:
-        _told[uid] = time.time()
+    key = (update.effective_user.id, reason)
+    if loud and time.time() - _told.get(key, 0) > 600:
+        _told[key] = time.time()
         try:
             if update.callback_query:
-                await update.callback_query.answer(text, show_alert=True)
+                await update.callback_query.answer(re.sub(r"<[^>]+>", "", text), show_alert=True)
             elif update.effective_message:
-                await update.effective_message.reply_text(text)
+                await update.effective_message.reply_text(text, parse_mode="HTML")
         except Exception:
             pass
     raise ApplicationHandlerStop
+
+
+def _text_of(update: Update) -> str:
+    m = update.effective_message
+    return ((m.text or m.caption or "") if m else "").strip()
+
+
+def _cmd_of(text: str) -> str:
+    return text[1:].split()[0].split("@")[0].lower() if text.startswith("/") and len(text) > 1 else ""
 
 
 async def gate(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -132,18 +170,27 @@ async def gate(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if user.id in banned():
         raise ApplicationHandlerStop
-    if chat.type != "private":
+    text = _text_of(update)
+    cb = (update.callback_query.data or "") if update.callback_query else ""
+    no_country = (f"🏳️ Сначала выбери страну: <code>/mycountry Россия</code>. Без страны бот не работает.\n"
+                  f"<i>Разработчик: {esc(_dev())}</i>")
+    if chat.type != "private":                          # в группах страна нужна для постов #тег и команд бота
+        if (text.startswith("#") or (text.startswith("/") and _cmd_of(text) not in FREE_CMDS)) and not world.mycountry(user.id):
+            await _deny(update, no_country, "country")
         return
     pause = _flooding(user.id)
     if pause:
-        await _deny(update, f"🚫 Слишком много сообщений. Пауза {max(1, pause // 60)} мин.")
-    if not enabled():
-        return
-    state = await member_state(context.bot, user.id)
-    if state == "muted":
-        await _deny(update, "🔇 В основной группе у тебя ограничения, поэтому доступ к боту в личке пока закрыт.")
-    if state == "out":
-        await _deny(update, "🔒 Бот в личке работает только для участников основной группы.")
+        await _deny(update, f"🚫 Слишком много сообщений. Пауза {max(1, pause // 60)} мин.", "flood")
+    if enabled():
+        state = await member_state(context.bot, user.id)
+        if state == "muted":
+            await _deny(update, "🔇 В основной группе у тебя ограничения, поэтому доступ к боту в личке пока закрыт.", "muted")
+        if state == "out":
+            await _deny(update, f"🔒 Бот работает только для тех, кто состоит в одной группе с разработчиком {esc(_dev())}.", "out")
+    if text.startswith("#"):                            # новости и факты — только через группу
+        await _deny(update, "📵 Новости и факты в личку не принимаются: пиши их в группе.", "news")
+    if (text or cb) and not world.mycountry(user.id) and _cmd_of(text) not in FREE_CMDS and not cb.startswith(FREE_CALLBACKS):
+        await _deny(update, no_country, "country")
 
 
 async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):

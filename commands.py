@@ -21,6 +21,7 @@ from telegram.ext import ContextTypes
 import auth
 import config as C
 import database as db
+import world
 from auth import is_owner, is_staff
 from handlers import (
     _dedupe, bulk_import, facts_target, normal_tag_names, world_target,
@@ -271,7 +272,8 @@ def help_view(bot_username: str = "", page: int = 0):
     if page < len(pages) - 1:
         nav.append(InlineKeyboardButton("Дальше ▶️", callback_data=f"ui:hp:{page + 1}"))
     rows = ([nav] if nav else []) + [[InlineKeyboardButton("🏠 Меню", callback_data="ui:home")]]
-    return pages[page] + (f"\n\n<i>Страница {page + 1} из {len(pages)}</i>" if len(pages) > 1 else ""), InlineKeyboardMarkup(rows)
+    foot = f"\n\n💡 <i>Разработчик: @{esc(C.DEVELOPER_USERNAME)}</i>" if page == len(pages) - 1 else ""
+    return pages[page] + foot + (f"\n\n<i>Страница {page + 1} из {len(pages)}</i>" if len(pages) > 1 else ""), InlineKeyboardMarkup(rows)
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -814,4 +816,5 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await edit_html(query, "❌ Очистить всю базу может только владелец.", back_keyboard())
             return
         await db.arun(db.clear_all_facts)
-        await edit_html(query, "🗑 <b>База фактов полностью очищена.</b>", back_keyboard())
+        await db.arun(world.reset_players_and_wars)             # страны игроков и войны сбрасываются вместе с памятью
+        await edit_html(query, "🗑 <b>База фактов полностью очищена, страны игроков и войны сброшены.</b>", back_keyboard())

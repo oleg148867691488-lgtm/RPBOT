@@ -51,7 +51,8 @@ METRICS = {
 # МЕЛОЧИ
 # =====================================================================
 
-from style import LINE, level, meter, quote, quote_html, title as hdr
+from auth import is_owner
+from style import LINE, dev_line, level, meter, quote, quote_html, title as hdr
 
 
 def kb(*rows) -> M:
@@ -92,7 +93,8 @@ def greeting() -> str:
 async def home_screen(user):
     s = await db.arun(db.get_stats)
     rp = get_rp_datetime()
-    lines = [hdr("👑", "RP BOT AI", "штаб мира"),
+    owner = is_owner(user.id)
+    lines = [hdr("👑", "RP BOT AI · режим разработчика" if owner else "RP BOT AI", "полный доступ и настройки" if owner else "штаб мира"),
              f"{greeting()}, <b>{esc(user.first_name or 'друг')}</b>!", ""]
     if rp["year"]:
         frac = 1 - (rp["days_to_new_year"] or 0) / 365
@@ -103,12 +105,13 @@ async def home_screen(user):
     last = await db.arun(db.get_world_events, 1, 0, None)
     if last:
         lines.append(f"📰 <i>{esc(shorten(last[0]['text'].split(chr(10))[0], 80))}</i>")
-    lines += ["", "<i>Выбери раздел 👇</i>"]
+    lines += ["", "<i>Выбери раздел 👇</i>", dev_line()]
     rows = [
         [B("🌍 Страны", callback_data="ui:cs:0"), B("🏆 Топы", callback_data="ui:top")],
         [B("📰 Новости", callback_data="ui:nw:a:0"), B("📈 Биржа", callback_data="ui:mk")],
         [B("🌡 Напряжённость", callback_data="ui:tn"), B("🛡 Моя страна", callback_data="ui:mc")],
         [B("🕵️ Операции", callback_data="ui:op"), B("⚖️ Вердикт", callback_data="ui:vd")],
+        *([[B("👑 Панель разработчика", callback_data="ow:home")]] if owner else []),
         [B("🕴 Агентство", callback_data="ag:h"), B("📅 Время РП", callback_data="ui:rp")],
         [B("📖 Помощь", callback_data="ui:hp")],
     ]
@@ -531,7 +534,8 @@ async def ui_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif kind == "cy":
         await db.arun(db.clear_all_facts)
-        await edit_html(q, "🗑 <b>База фактов полностью очищена.</b>", back_admin)
+        await db.arun(world.reset_players_and_wars)             # страны игроков и войны сбрасываются вместе с памятью
+        await edit_html(q, "🗑 <b>База фактов полностью очищена, страны игроков и войны сброшены.</b>", back_admin)
 
 
 # =====================================================================

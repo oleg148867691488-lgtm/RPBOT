@@ -44,5 +44,10 @@ def level(v: float):
     return "🔴", "критично"
 
 
+def dev_line() -> str:
+    import config as C
+    return f"👨‍💻 <i>Разработчик: @{esc(C.DEVELOPER_USERNAME)}</i>"
+
+
 def hdr_agency(text: str) -> str:
     return title("🕴", text)

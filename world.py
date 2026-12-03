@@ -365,6 +365,15 @@ async def rollback_post(fact_id: int) -> str:
     return f"✅ Пост откачен: удалён из базы фактов (записей: {n}); {extra}."
 
 
+def reset_players_and_wars():
+    """Очистка всей памяти: страны игроков и войны (вместе с союзами, вассалами и аннексиями) сбрасываются вместе с фактами."""
+    for key, empty in (("mycountry", "{}"), ("wars", "[]"), ("war_allies", "{}"), ("aiwar_state", "{}"), ("aiwar_req", "{}"),
+                       ("alliances", "[]"), ("vassals", "{}"), ("annexed", "{}")):
+        db.set_setting(key, empty)
+    db.execute("DELETE FROM war_moves")
+    db.execute("DELETE FROM war_state")
+
+
 def intel_level(iso: str) -> int:
     """Уровень разведки 0-5 для отображения и сообщений (сырое значение — cstate(iso)['intel'], 0..30)."""
     return max(0, min(5, round(cstate(iso)["intel"] / 6)))

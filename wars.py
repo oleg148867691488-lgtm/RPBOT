@@ -52,6 +52,9 @@ SYSTEM_WAR = (
     '"losses": {{"A": {{"killed": N, "wounded": N, "captured": N, "equipment": "техника с числами, до 150"}}, "B": {{...}}}}, '
     '"forces": {{"A": "оставшиеся силы кратко с числами, до 200", "B": "..."}}, '
     '"front": "до 600: ТЕКУЩАЯ линия фронта и положение сторон (заменяет прошлую)", '
+    '"advance_km": число км, на которое линия фронта сдвинулась за ЭТОТ ход в пользу наступающей стороны (0, если не сдвинулась), '
+    '"no_progress_reason": "если продвижения нет — конкретная причина из ходов или фактов, иначе пусто", '
+    '"reached": ["рубежи, города и районы, которых достигло наступление в этом ходе"], '
     '"tension": {{"A": от -10 до 15, "B": от -10 до 15}}, '
     '"news": {{"headline": "до 90 символов", "body": "2-4 предложения БЕЗ чисел потерь"}}, '
     '"encircled": "A|B|none (какая сторона сейчас в окружении или котле)", '
@@ -87,6 +90,11 @@ SYSTEM_WAR = (
     "транспортов, господства на море и в воздухе, дистанции перехода, плацдарма или порта и подготовки; если чего-то нет, укажи, "
     "что именно, и считай операцию сорванной или рискованной, но НЕ ИГНОРИРУЙ её. 14) ВСЕ ХОДЫ РАЗБЕРИ: в одном ходе может быть "
     "несколько действий (наступление И высадка) — учти каждое; в move_report дай строку на КАЖДЫЙ ход списка с его итогом. "
+    "16) ПРОДВИЖЕНИЕ: наступающая сторона с достаточными силами каждый ход даёт измеримый результат — advance_km (пехота обычно 5–40 км за ход, "
+    "механизированные части и слабая оборона дают больше, укрепления, снабжение, погода и местность — меньше) и reached (рубежи, города). "
+    "Все занятые населённые пункты и районы вноси в provinces. «Фронт почти не изменился» допустим ТОЛЬКО с конкретной причиной из ходов или "
+    "фактов (no_progress_reason). Если в данных «ходов без продвижения подряд» два и больше, а причина не названа, продвижение обязательно; "
+    "не топчись на месте без причины, особенно при перевесе сил. "
     "15) ДАТЫ В ТЕКСТЕ ХОДА НЕ МЕНЯЮТ ДАТУ ХОДА: ход совершён в РП-дату 🗓, когда он написан. Если игрок упомянул другой год или "
     "сезон («в 2005 году», «зимой»), это рассказ или планы, а не перенос хода в другое время; не засчитывай такой ход как "
     "совершённый в названном году. "
@@ -436,7 +444,13 @@ async def run_verdict(bot, user, wid: int):
             ctl = {}
         prev_ops = [o for o in (ctl.get("ops") or []) if isinstance(o, dict)][:8]
         prev_enc = ctl.get("enc") if isinstance(ctl.get("enc"), dict) else {}
-        ctl = {"A": list(ctl.get("A", []))[-25:], "B": list(ctl.get("B", []))[-25:], "ops": prev_ops, "enc": prev_enc}
+        prev_adv = ctl.get("adv") if isinstance(ctl.get("adv"), dict) else {}
+        try:
+            prev_stall = int(ctl.get("stall") or 0)
+        except (TypeError, ValueError):
+            prev_stall = 0
+        ctl = {"A": list(ctl.get("A", []))[-25:], "B": list(ctl.get("B", []))[-25:], "ops": prev_ops, "enc": prev_enc,
+               "adv": {"A": int(prev_adv.get("A") or 0), "B": int(prev_adv.get("B") or 0)}, "stall": prev_stall}
         try:
             fn = json.loads(w["fnum"] or "{}")
         except ValueError:
@@ -461,6 +475,7 @@ async def run_verdict(bot, user, wid: int):
                     f"Заявлено игроками в ходах: {na} ≈ {said['A'] or '—'} (в наступлении {said_e['A'] or '—'}), "
                     f"{nb} ≈ {said['B'] or '—'} (в наступлении {said_e['B'] or '—'}). Эти числа не занижай.\n"
                     f"Идущие многоходовые операции: {ops_txt}\nОкружение: {enc_txt}\n"
+                    f"Накопленное продвижение: {na} {ctl['adv']['A']} км, {nb} {ctl['adv']['B']} км; ходов без продвижения подряд: {prev_stall}.\n"
                     "НОВЫЕ ХОДЫ:\n" + "\n".join(fit_texts(lines, 6500, 960)))
         raw = await ask("verdict", [{"role": "system", "content": SYSTEM_WAR.format(na=na, nb=nb, allies=allies, days=days, year=(max(keys) // 10000 if keys else rp["year"]) or "—")},
                                     {"role": "user", "content": user_msg}], temperature=0.5)
@@ -537,6 +552,30 @@ async def run_verdict(bot, user, wid: int):
                 ctl[other] = [x for x in ctl[other] if x.lower() != p.lower()]
                 if p.lower() not in [x.lower() for x in ctl[side]]:
                     ctl[side].append(p)
+        try:
+            adv = max(0.0, min(300.0, float(d.get("advance_km") or 0)))
+        except (TypeError, ValueError):
+            adv = 0.0
+        why_stop = shorten(str(d.get("no_progress_reason") or ""), 160)
+        reached = [shorten(str(x), 40) for x in (d.get("reached") if isinstance(d.get("reached"), list) else [])][:6]
+        try:
+            pace_x = max(0.2, min(1.5, float(d.get("pace_factor") or 1)))
+        except (TypeError, ValueError):
+            pace_x = 1.0
+        if ratio >= 10:
+            pace_x = max(pace_x, 1.0)
+        forced_adv = ""
+        if atk in ("A", "B") and ratio >= 1.2 and adv < 1:                   # наступали с перевесом, а продвижения нет
+            blocked = len(why_stop) >= 12                                      # модель назвала конкретную причину
+            if (ratio >= 2 and not blocked) or ctl["stall"] >= 3:
+                forced_adv = "stall" if ctl["stall"] >= 3 else "ratio"
+                adv = float(round(max(5.0, min(ratio, 10.0) * 4 * pace_x)))
+        if atk in ("A", "B"):
+            if adv >= 1:
+                ctl["adv"][atk] = int(ctl["adv"].get(atk, 0) + adv)
+                ctl["stall"] = 0
+            elif ratio >= 1.2:
+                ctl["stall"] = ctl["stall"] + 1
         turn_no = (w["turn"] or 0) + 1
         new_ops, closed_ops = [], []
         for o in (d.get("operations") if isinstance(d.get("operations"), list) else [])[:8]:    # многоходовые операции: десант, осада, окружение…
@@ -607,6 +646,18 @@ async def run_verdict(bot, user, wid: int):
         holds = "; ".join(f"{n}: {', '.join(v)}" for n, v in ((na, ctl["A"]), (nb, ctl["B"])) if v)
         nm_of = {"A": na, "B": nb}
         extra = ""
+        if atk in ("A", "B"):
+            if adv >= 1:
+                extra += (f"\n📍 <b>Продвижение:</b> {esc(nm_of[atk])} +{adv:.0f} км за ход (всего {ctl['adv'][atk]} км)"
+                          + (f" · рубежи: {esc(', '.join(reached))}" if reached else ""))
+                if forced_adv == "ratio":
+                    extra += "\n<i>Продвижение засчитано по перевесу сил: причин для остановки не названо.</i>"
+                elif forced_adv == "stall":
+                    extra += f"\n<i>Фронт стоял {ctl['stall']} хода подряд, поэтому засчитан небольшой сдвиг: нельзя бесконечно топтаться на месте.</i>"
+            else:
+                extra += "\n⏸ <b>Фронт стоит</b>" + (f": {esc(why_stop)}" if why_stop else "")
+            if ctl["stall"] >= 2:
+                extra += f"\n⚠️ Ходов без продвижения подряд: {ctl['stall']}"
         if enc in ("A", "B"):
             extra += f"\n🕸 <b>Окружение:</b> {esc(nm_of[enc])} в котле — потери ×{1.6}, больше пленных, снабжение нарушено."
         if ratio >= 3 and atk in ("A", "B"):
