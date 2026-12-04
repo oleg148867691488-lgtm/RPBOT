@@ -17,6 +17,7 @@ import logging
 import random
 import re
 
+import aid
 import aiwars
 import database as db
 import geo
@@ -31,16 +32,23 @@ from worldbank import ISO_RU, fetch_value, find_countries
 
 log = logging.getLogger(__name__)
 
+AID_LABEL = "просьба о помощи"        # считается игрой (aid.py): гуманитарная, финансовая, военная помощь
+_OFFER_RE = re.compile(r"предлага\w+|предложени\w+", re.I)
+_ASKING_RE = re.compile(r"прос(?:им|ьб|ит|ят)\w*|прошу|помогит\w*|запрос\w*|умоляем|взываем", re.I)
+
 # виды обращений: (как назвать в ответе, шаблон поиска в тексте)
 KINDS = [
     ("ультиматум", r"ультиматум"),
     ("предложение капитуляции", r"капитуляц\w+"),
     ("требование", r"требовани\w+|требу(?:ем|ет|ют|ю)\b"),
     ("угроза", r"угроз\w+|угрожа\w+"),
+    (AID_LABEL, r"просьб\w+ (?:о |об )?(?:помощ|поддержк)\w*|запрос\w* (?:о )?(?:помощ|поддержк)\w*|"
+                r"(?:просим|прошу|просит|просят|умоляем|взываем|запрашиваем|нужн[аыо]|необходим[аыо]?)\s+(?:\w+\s+){0,3}?"
+                r"(?:помощ|поддержк|поставк|оруж|вооруж|танк|снаряд|боеприпас|пво|гуманитарн|лекарств|продовольств|кредит|финанс)\w*|"
+                r"помогит\w*|окажит\w+\s+(?:нам\s+)?(?:помощ|поддержк)\w*|гуманитарн\w+ помощ\w*|военн\w+ помощ\w*"),
     ("деловое предложение", r"делов\w+ предложени|коммерческ\w+ предложени|оферт|предложени\w+ (?:о |об |по |на )?"
                             r"(?:сделк|сотрудничеств|торговл|партн[её]рств|покупк|продаж|инвестиц|контракт|поставк|аренд|кредит)"),
     ("предложение", r"предложени\w+ (?:о |об )?(?:союз|договор|пакт|соглашени|мир|перемири|переговор|обмен|помощ)"),
-    ("просьба о помощи", r"просьб\w+ о помощи|запрос (?:о )?помощи"),
 ]
 HARD = {"ультиматум", "предложение капитуляции", "требование", "угроза"}      # здесь важна сила сторон
 DEMAND_RE = re.compile(r"требу\w*|сдавай\w*|капитул\w*|уступ\w*|иначе|в течение \d+|вывести войска|передать|отдать", re.I)
@@ -58,6 +66,8 @@ def kind_of(text: str) -> str:
     """Как называется обращение: ультиматум, требование, деловое предложение и т. д."""
     for label, pat in KINDS:
         if re.search(pat, text or "", re.I):
+            if label == AID_LABEL and _OFFER_RE.search(text) and not _ASKING_RE.search(text):
+                continue                                  # «предлагаем помощь» — это предложение, а не просьба
             return label
     return "обращение"
 
@@ -75,6 +85,13 @@ def _system(label: str, decision: str = None) -> str:
     base = ("Ты — Гейм-Мастер геополитической РП-игры и сейчас играешь страну, которой не управляет ни один игрок. "
             f"Напиши, как эта страна ответит на {label}. Исходи ТОЛЬКО из фактов ниже, реальной политики и характера страны. "
             + _ALLIES)
+    if decision and label == AID_LABEL:
+        return base + (f"РЕШЕНИЕ СТРАНЫ УЖЕ ПРИНЯТО РАСЧЁТОМ ИГРЫ: «{decision}». Не меняй его: в поле decision верни ровно его. "
+                       "Заявление и последствия напиши строго в соответствии с ним и причинами из блока РАСКЛАД СИЛ: "
+                       "«принято» — страна помогает (скажи, чем именно, без выдуманных цифр); «принято с условиями» — помогает частично или "
+                       "под условия (только гуманитарная часть, ограниченные поставки, переговоры, дипломатическая поддержка); "
+                       "«встречное предложение» — оружия не даст, предложит гуманитарную помощь; «отклонено»/«затягивание» — не помогает, "
+                       "и объясни причину из расклада (вражда лагерей, союз с противником, страх, свои нужды), без грубости и без выдумок. " + _DATA)
     if decision:
         return base + (f"РЕШЕНИЕ СТРАНЫ УЖЕ ПРИНЯТО РАСЧЁТОМ ИГРЫ: «{decision}». Не меняй его: в поле decision верни ровно его, "
                        "а заявление и последствия напиши строго в соответствии с ним и причинами из блока РАСКЛАД СИЛ "
@@ -114,7 +131,7 @@ async def _find_ultimatum(iso: str, hint_text: str):
     if hint_text and len(hint_text.strip()) >= 10:
         return hint_text, None
     seen, rows = set(), []
-    for word in ("ультиматум", "предложени", "оферт", "контракт", "требовани", "капитуляц", "угроз"):
+    for word in ("ультиматум", "предложени", "оферт", "контракт", "требовани", "капитуляц", "угроз", "помощ", "просим"):
         for r in await db.arun(db.search_facts, word, 40):
             if r["id"] not in seen:
                 seen.add(r["id"])
@@ -223,6 +240,29 @@ def _demander(iso: str, text: str, row, user_id: int):
     return c if c and c != iso else None
 
 
+async def _none():
+    return None, ""
+
+
+async def _aid_round(iso: str, ult: str, row, user, year):
+    """Просьба о помощи: (решение | None, meta, текст-расклад для ИИ)."""
+    author = row.get("author_id") if row else None
+    req, enemy = aid.requester_and_enemy(iso, ult, find_countries, world.mycountry(user.id),
+                                         world.mycountry(author) if author else None)
+    if not req:
+        return None, None, "не удалось понять, какая страна просит помощи"
+    kind = aid.aid_kind(ult)
+    (p_req, _b1), (p_tgt, _b2), (p_en, _b3) = await asyncio.gather(
+        _power(req, year), _power(iso, year), _power(enemy, year) if enemy else _none())
+    agg = (await _aggression(enemy))[0] if enemy else 0
+    decision, p, notes = aid.roll(kind, p_req, p_en, p_tgt, req, iso, enemy, agg, world.at_war(iso))
+    head = (f"Просит помощи ({kind}): {_name(req)}" + (f", противник: {_name(enemy)}." if enemy else ", конкретный противник не назван.")
+            + f" Отвечает: {_name(iso)}. ")
+    power_txt = head + ("Факторы: " + "; ".join(notes) + ". " if notes else "") + f"Страна решила: «{decision}»."
+    meta = {"aid": kind, "req": _name(req), "enemy": _name(enemy) if enemy else "", "p": p}
+    return decision, meta, power_txt
+
+
 async def _alliance_block(iso: str) -> str:
     """Актуальные союзы страны: реестр и свежие факты об исключениях, выходах и вступлениях."""
     allies = ", ".join(_name(a) for a in sorted(aiwars.allies_of(iso))) or "нет записей"
@@ -248,7 +288,10 @@ def _render(iso: str, d: dict, label: str = "ультиматум") -> str:
     if d.get("vassal_note"):
         out += f"\n\n👑 <b>{esc(d['vassal_note'])}</b>"
     meta = d.get("meta")
-    if meta:
+    if meta and meta.get("aid"):
+        out += (f"\n\n<i>⚙️ Расчёт игры: {esc(meta['aid'])} помощь для {esc(meta['req'])}"
+                f"{' против ' + esc(meta['enemy']) if meta.get('enemy') else ''} · шанс помощи {meta['p']:.0%}</i>")
+    elif meta:
         out += (f"\n\n<i>⚙️ Расчёт игры: сила {meta['ratio']:.0f}:1 в пользу {esc(meta['strong'])}"
                 f" · агрессия {meta['agg']} · шанс уступки {meta['p']:.0%}</i>")
     return out
@@ -325,7 +368,9 @@ async def answer_ultimatum(update, context, raw: str):
         year = get_rp_datetime().get("year")
         decision, meta, power_txt, dem = None, None, "расчёт соотношения сил недоступен", None
         hard = label in HARD or (label == "обращение" and DEMAND_RE.search(ult))
-        if hard:
+        if label == AID_LABEL:
+            decision, meta, power_txt = await _aid_round(iso, ult, row, user, year)
+        elif hard:
             dem = _demander(iso, ult, row, user.id)
             if dem:
                 (p_dem, basis_d), (p_tgt, _b) = await asyncio.gather(_power(dem, year), _power(iso, year))
