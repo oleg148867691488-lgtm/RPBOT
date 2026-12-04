@@ -68,7 +68,7 @@ async def home_screen():
             row = []
     if row:
         rows.append(row)
-    rows += [[B("👥 Игроки и страны", callback_data="ow:pl"), B("🔄 Обновить", callback_data="ow:home")],
+    rows += [[B("👥 Игроки и страны", callback_data="pl:l:0"), B("🔄 Обновить", callback_data="ow:home")],
              [B("🧹 Сбросить мир", callback_data="ow:rs")], [B("🏠 Меню", callback_data="ui:home")]]
     return "\n".join(lines), M(rows)
 

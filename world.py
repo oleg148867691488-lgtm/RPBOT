@@ -180,6 +180,15 @@ def set_mycountry(user_id: int, iso: str):
     db.set_setting("mycountry", json.dumps(s))
 
 
+def clear_mycountry(user_id: int):
+    """Кик: убирает страну/организацию игрока. Возвращает, что у него было (или None)."""
+    s = _load("mycountry", {})
+    old = s.pop(str(user_id), None)
+    if old is not None:
+        db.set_setting("mycountry", json.dumps(s))
+    return old
+
+
 # ---------------- усиления стран (результат /action) ----------------
 # sec — общая защита, top/gov/civil — охрана высших лиц / чиновников / прочих, intel — разведка
 CAPS = {"sec": (-20.0, 30.0), "top": (0.0, 40.0), "gov": (0.0, 40.0), "civil": (0.0, 30.0), "intel": (0.0, 30.0)}
@@ -372,6 +381,8 @@ def reset_players_and_wars():
         db.set_setting(key, empty)
     db.execute("DELETE FROM war_moves")
     db.execute("DELETE FROM war_state")
+    import players
+    players.reset_orgs()                                      # организации игроков и сохранённые ники тоже
 
 
 def intel_level(iso: str) -> int:

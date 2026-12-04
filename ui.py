@@ -258,6 +258,7 @@ async def admin_screen(user):
         [B("🏷 База по тегам", callback_data="ui:cs:0"), B("📊 Статистика", callback_data="ui:st")],
         [B("💾 Эта тема = факты", callback_data="ui:sf"), B("🌍 Эта тема = мировые", callback_data="ui:sw")],
         [B("📍 Где храним?", callback_data="ui:wh"), B("👥 Админы", callback_data="ui:ads")],
+        [B("🚪 Игроки (кик)", callback_data="pl:l:0")],
         [B("📥 Импорт", callback_data="ui:im"), B("📦 Экспорт", callback_data="ui:ex")],
         [B("🎲 События мира", callback_data="ui:ev"), B("📜 Журнал ГМ", callback_data="ui:ol")],
         [B("↩️ Откат новости", callback_data="ui:rb:0")],

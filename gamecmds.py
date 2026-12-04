@@ -14,6 +14,7 @@ import config as C
 import database as db
 import actions
 import opsai
+import players
 import ops
 import spy
 import ui
@@ -61,9 +62,11 @@ async def mycountry_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     isos = find_countries(text)
     if not isos:
-        await safe_reply(msg, "❌ Не нашёл такую страну в списке.")
+        await safe_reply(msg, "❌ Не нашёл такую страну в списке.\n"
+                              "<i>Хочешь не страну, а организацию? <code>/myorg Название</code></i>")
         return
     await db.arun(world.set_mycountry, user.id, isos[0])
+    await players.touch(user, force=True)
     await safe_reply(msg, f"✅ Твоя страна: <b>{esc(ISO_RU.get(isos[0], isos[0]))}</b>")
 
 

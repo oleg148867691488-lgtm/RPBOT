@@ -20,6 +20,7 @@ from telegram.ext import ApplicationHandlerStop, ContextTypes
 
 import config as C
 import database as db
+import players
 import world
 from auth import _bot_admin_ids, is_staff
 from handlers import facts_target, world_target
@@ -33,7 +34,7 @@ BLOCK_STEPS = (600, 3600, 86400)             # паузы при повторн�
 TTL_OK, TTL_BAD = 180, 45                     # как долго помним результат проверки членства (плохой — меньше, чтобы после размута быстро пустило)
 _cache, _hits, _block, _strikes, _told = {}, defaultdict(lambda: deque(maxlen=30)), {}, defaultdict(int), {}
 _ocache = {}                                   # чат → (когда проверили, есть ли в нём разработчик)
-FREE_CMDS = {"start", "help", "menu", "mycountry"}               # команды, доступные без выбранной страны
+FREE_CMDS = {"start", "help", "menu", "mycountry", "myorg"}               # команды, доступные без выбранной страны
 FREE_CALLBACKS = ("ui:home", "ui:hp", "ow:")
 
 
@@ -166,13 +167,17 @@ def _cmd_of(text: str) -> str:
 async def gate(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Идёт первым: решает, пускать ли обновление к остальным обработчикам."""
     chat, user = update.effective_chat, update.effective_user
-    if not chat or not user or user.is_bot or is_staff(user.id):
+    if not chat or not user or user.is_bot:
+        return
+    await players.touch(user)                            # запоминаем ник игрока для меню «Игроки»
+    if is_staff(user.id):
         return
     if user.id in banned():
         raise ApplicationHandlerStop
     text = _text_of(update)
     cb = (update.callback_query.data or "") if update.callback_query else ""
-    no_country = (f"🏳️ Сначала выбери страну: <code>/mycountry Россия</code>. Без страны бот не работает.\n"
+    no_country = (f"🏳️ Сначала выбери страну: <code>/mycountry Россия</code> или организацию: <code>/myorg Название</code>. "
+                  f"Без этого бот не работает.\n"
                   f"<i>Разработчик: {esc(_dev())}</i>")
     if chat.type != "private":                          # в группах страна нужна для постов #тег и команд бота
         if (text.startswith("#") or (text.startswith("/") and _cmd_of(text) not in FREE_CMDS)) and not world.mycountry(user.id):

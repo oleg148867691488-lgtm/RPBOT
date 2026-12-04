@@ -30,6 +30,7 @@ import agency
 import access
 import agencyui
 import ownerpanel
+import players
 import history
 import wikiphoto
 import referendum
@@ -99,6 +100,7 @@ async def post_init(app: Application):
         raise RuntimeError("База данных недоступна — запуск остановлен") from last_err
 
     worldbank.load_custom(db.get_setting("custom_countries"))
+    players.load_orgs()                                                  # точные названия организаций игроков
     import geo
     geo.load_dynamic(db.get_setting("geo_custom"))                       # новые государства после референдумов
     await app.bot.set_my_commands([
@@ -124,6 +126,7 @@ async def post_init(app: Application):
         BotCommand("action", "Решение своей страны"),
         BotCommand("timeline", "Хроника страны/темы"),
         BotCommand("year", "Дата в РП"),
+        BotCommand("myorg", "Создать организацию / вступить"),
         BotCommand("myid", "Мой ID"),
     ])
     if C.KEEPALIVE_URL:
@@ -253,6 +256,8 @@ def main():
     app.add_handler(CommandHandler("market", gc.market_command))
     app.add_handler(CommandHandler("tension", gc.tension_command))
     app.add_handler(CommandHandler("mycountry", gc.mycountry_command))
+    app.add_handler(CommandHandler("myorg", players.myorg_command))
+    app.add_handler(CommandHandler("players", players.players_command))
     app.add_handler(CommandHandler("security", gc.security_command))
     app.add_handler(CommandHandler("event", gc.event_command))
     app.add_handler(CommandHandler("newsidea", gc.newsidea_command))
@@ -289,6 +294,7 @@ def main():
     app.add_handler(CallbackQueryHandler(agencyui.callback, pattern=r"^ag:"))
     app.add_handler(CallbackQueryHandler(aiwars.callback, pattern=r"^aw:"))
     app.add_handler(CallbackQueryHandler(ownerpanel.callback, pattern=r"^ow:"))
+    app.add_handler(CallbackQueryHandler(players.callback, pattern=r"^pl:"))
     app.add_handler(CallbackQueryHandler(wars.war_callback, pattern=r"^war:"))
     app.add_handler(CallbackQueryHandler(cmd.menu_callback, pattern=r"^menu_"))
     app.add_error_handler(error_handler)
