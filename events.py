@@ -17,6 +17,7 @@ import random
 import re
 import time
 
+from telegram import InputMediaPhoto
 from telegram.constants import ParseMode
 
 import config as C
@@ -423,25 +424,39 @@ def format_event(kind: str, isos: list, rp: dict, head: str, body: str, market_l
     return out
 
 
-async def publish(bot, html_text: str, chat_id: int = None, thread_id: int = 0, skip_market: bool = False, photo: str = None) -> bool:
+async def _send_photos(bot, chat_id: int, thread_id: int, photos: list, html_text: str) -> bool:
+    """Шлёт фото (одно или альбом). True — подпись с текстом новости уже ушла вместе с фото, False — текст надо слать отдельно.
+    Если альбом не прошёл (Telegram не смог скачать одну из картинок), пробуем одно последнее фото — это столица, она надёжнее."""
+    fits = len(re.sub(r"<[^>]+>", "", html_text)) <= 1000                # лимит подписи считается по видимому тексту, без тегов
+    tries = [photos] + ([photos[-1:]] if len(photos) > 1 else [])
+    for group in tries:
+        try:
+            if len(group) == 1:
+                if fits:
+                    await bot.send_photo(chat_id=chat_id, photo=group[0], caption=html_text, parse_mode=ParseMode.HTML,
+                                         message_thread_id=thread_id or None)
+                    return True
+                await bot.send_photo(chat_id=chat_id, photo=group[0], message_thread_id=thread_id or None)
+                return False
+            media = [InputMediaPhoto(u, caption=html_text, parse_mode=ParseMode.HTML) if (fits and k == 0) else InputMediaPhoto(u)
+                     for k, u in enumerate(group)]
+            await bot.send_media_group(chat_id=chat_id, media=media, message_thread_id=thread_id or None)
+            return fits
+        except Exception as e:
+            log.warning("Фото к событию не отправилось (%s, штук: %d), пробую проще", type(e).__name__, len(group))
+    return False
+
+
+async def publish(bot, html_text: str, chat_id: int = None, thread_id: int = 0, skip_market: bool = False, photo=None) -> bool:
+    """photo — ссылка на одно фото или список ссылок (тогда уйдёт альбом)."""
     is_world = chat_id is None
     if chat_id is None:
         chat_id, thread_id = world_target()
     if not chat_id:
         return False
+    photos = [photo] if isinstance(photo, str) else [p for p in (photo or []) if p]
     try:
-        sent = False
-        if photo:
-            vis = len(re.sub(r"<[^>]+>", "", html_text))                # лимит подписи считается по видимому тексту, без тегов
-            try:
-                if vis <= 1000:
-                    await bot.send_photo(chat_id=chat_id, photo=photo, caption=html_text, parse_mode=ParseMode.HTML,
-                                         message_thread_id=thread_id or None)
-                    sent = True
-                else:                                                  # длинная новость: сначала фото, затем весь текст отдельным сообщением
-                    await bot.send_photo(chat_id=chat_id, photo=photo, message_thread_id=thread_id or None)
-            except Exception as e:                                     # Telegram не смог скачать картинку — отправим новость текстом
-                log.warning("Фото к событию не отправилось (%s), шлю текстом", type(e).__name__)
+        sent = await _send_photos(bot, chat_id, thread_id, photos, html_text) if photos else False
         if not sent:
             await bot.send_message(chat_id=chat_id, text=html_text, parse_mode=ParseMode.HTML,
                                    message_thread_id=thread_id or None)
@@ -567,10 +582,11 @@ async def create_event(bot, kind: str = None, isos: list = None, announce: bool 
     html_text = format_event(kind, isos, rp, head, body, market_line)
     skip_market = bool(locals().get("explicit"))              # цифры админа уже применены — рынок по тексту повторно не двигаем
     photo = None
-    if announce and isos and (kind in wikiphoto.PHOTO_KINDS or (kind in wikiphoto.VIOLENT_KINDS and wikiphoto.violent_enabled())):   # общее фото столицы из Википедии
-        photo = await wikiphoto.find_city(isos[0])
+    if announce and isos and (kind in wikiphoto.PHOTO_KINDS or (kind in wikiphoto.VIOLENT_KINDS and wikiphoto.violent_enabled())):   # фото из Википедии
+        found = await wikiphoto.find_for_event(kind, isos, head, body)       # тема новости (рис, порт…) + столица(ы)
+        photo = [u for u, _l in found]
         if photo:
-            html_text += "\n<i>📷 Википедия</i>"
+            html_text += "\n<i>📷 Википедия: " + esc(", ".join(l for _u, l in found)) + "</i>"
         else:
             log.info("Фото к событию %s (%s) не найдено: нет столицы в таблице, картинки в статье или Википедия недоступна", kind, isos[0])
     elif announce:

@@ -237,6 +237,7 @@ def main():
     app.add_handler(CommandHandler("allowchat", access.allowchat_command))
     app.add_handler(CommandHandler("history", history.history_command))
     app.add_handler(CommandHandler("wikitest", wikiphoto.wikitest_command))
+    app.add_handler(CommandHandler("photos", wikiphoto.photos_command))
     app.add_handler(CommandHandler("strict", gc.strict_command))
     app.add_handler(CommandHandler("aiwar", aiwars.aiwar_command))
     app.add_handler(CommandHandler("reach", aiwars.reach_command))
