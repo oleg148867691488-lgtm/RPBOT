@@ -9,7 +9,9 @@ LLM.PY — запросы к Groq (цепочка моделей × ключей
 - Общий httpx-клиент, внятные логи вместо print.
 """
 
+import asyncio
 import logging
+import random
 import re
 import time
 
@@ -63,7 +65,7 @@ async def call_groq(role: str, messages: list, temperature: float = 0.3):
                 payload = {"model": model, "temperature": temperature, "messages": msgs}
                 headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
                 try:
-                    resp = await get_client().post(C.GROQ_URL, headers=headers, json=payload)
+                    resp = await _groq_post(headers, payload)
                 except httpx.HTTPError as e:
                     log.warning("Groq #%d (%s): сетевая ошибка %s", i, model, type(e).__name__)
                     continue
@@ -99,11 +101,34 @@ async def call_groq(role: str, messages: list, temperature: float = 0.3):
     return None
 
 
+async def _groq_post(headers: dict, payload: dict):
+    """POST в Groq; при 500/502/503/504 (перегрузка у провайдера) один раз повторяет через пару секунд."""
+    for n in (1, 2):
+        resp = await get_client().post(C.GROQ_URL, headers=headers, json=payload)
+        if resp.status_code in (500, 502, 503, 504) and n == 1:
+            log.info("Groq: %s (перегрузка), повторяю через 2 с", resp.status_code)
+            await asyncio.sleep(2)
+            continue
+        return resp
+
+
 _gemini_dead: dict = {}   # модель -> до какого времени пропускаем (после 404)
 
 
-async def call_gemini(messages: list, temperature: float = 0.3, key: str = None, model: str = None, thinking: str = ""):
-    """Запасной Gemini (по умолчанию GEMINI_KEY / GEMINI_MODEL) или заданные key/model (вердикты войн)."""
+def _retry_wait(resp, attempt: int) -> float:
+    """Сколько ждать перед повтором: Retry-After (если разумный) или 2–3 с, затем дольше; плюс небольшой разброс."""
+    try:
+        ra = float(resp.headers.get("retry-after", ""))
+    except (TypeError, ValueError):
+        ra = 0.0
+    base = ra if 0 < ra <= 20 else 3.0 * attempt ** 1.6
+    return min(20.0, base) + random.uniform(0, 1.0)
+
+
+async def call_gemini(messages: list, temperature: float = 0.3, key: str = None, model: str = None, thinking: str = "",
+                      timeout: float = None, attempts: int = 2):
+    """Gemini (по умолчанию запасной GEMINI_KEY / GEMINI_MODEL) или заданные key/model (вердикты войн).
+    timeout — сколько секунд ждать ответ (модели с «раздумьями» отвечают долго); attempts — число попыток при перегрузке (503/500/429)."""
     key, model = key or C.GEMINI_KEY, model or C.GEMINI_MODEL
     if not key or _gemini_dead.get(model, 0) > time.time():
         return None
@@ -125,21 +150,37 @@ async def call_gemini(messages: list, temperature: float = 0.3, key: str = None,
     payload = {"contents": contents, "generationConfig": gen}
     if system_prompt:
         payload["system_instruction"] = {"parts": [{"text": system_prompt}]}
-    try:
-        resp = await get_client().post(
-            C.GEMINI_URL.format(model=model),
-            params={"key": key}, json=payload,
-        )
+    extra = {"timeout": httpx.Timeout(float(timeout), connect=10.0)} if timeout else {}
+    for attempt in range(1, attempts + 1):
+        try:
+            resp = await get_client().post(C.GEMINI_URL.format(model=model), params={"key": key}, json=payload, **extra)
+        except httpx.TimeoutException:
+            log.warning("Gemini (%s): нет ответа за %s с — не повторяю, чтобы не ждать вдвое дольше", model, timeout or 90)
+            return None
+        except httpx.HTTPError as e:
+            log.warning("Gemini (%s) сетевая ошибка: %s", model, type(e).__name__)
+            if attempt < attempts:
+                await asyncio.sleep(2 * attempt)
+                continue
+            return None
         if resp.status_code == 200:
-            parts = resp.json()["candidates"][0]["content"]["parts"]
-            return clean("".join(p.get("text", "") for p in parts if not p.get("thought"))) or None
+            try:
+                parts = resp.json()["candidates"][0]["content"]["parts"]
+                return clean("".join(p.get("text", "") for p in parts if not p.get("thought"))) or None
+            except (KeyError, IndexError, ValueError):
+                log.warning("Gemini (%s): пустой или странный ответ", model)
+                return None
         if resp.status_code == 404:
             _gemini_dead[model] = time.time() + 1800
             log.error("Gemini: модель %s недоступна. Задай актуальную в GEMINI_MODEL / GEMINI_WAR_MODEL.", model)
-        else:
-            log.warning("Gemini (%s) status=%s: %s", model, resp.status_code, resp.text[:300])
-    except (httpx.HTTPError, KeyError, IndexError, ValueError) as e:
-        log.warning("Gemini (%s) ошибка: %s", model, type(e).__name__)
+            return None
+        if resp.status_code in (429, 500, 502, 503, 504) and attempt < attempts:
+            wait = _retry_wait(resp, attempt)
+            log.info("Gemini (%s) %s (перегрузка), попытка %d/%d, жду %.0f с", model, resp.status_code, attempt, attempts, wait)
+            await asyncio.sleep(wait)
+            continue
+        log.warning("Gemini (%s) status=%s: %s", model, resp.status_code, resp.text[:300])
+        return None
     return None
 
 
@@ -149,7 +190,7 @@ async def ask(role: str, messages: list, temperature: float = 0.3):
     if role == "war":
         if C.GEMINI_WAR_KEY:
             result = await call_gemini(messages, temperature, key=C.GEMINI_WAR_KEY, model=C.GEMINI_WAR_MODEL,
-                                       thinking=C.GEMINI_WAR_THINKING)
+                                       thinking=C.GEMINI_WAR_THINKING, timeout=C.GEMINI_WAR_TIMEOUT, attempts=3)
             if result:
                 return result
             log.warning("Gemini для войн не ответил, перехожу на обычную цепочку")

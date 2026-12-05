@@ -80,6 +80,7 @@ GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:ge
 # Отдельный ключ и модель только для вердиктов по войнам (Gemini 4 Hydrogen). Нет GEMINI_WAR_KEY — войны идут по обычной цепочке.
 GEMINI_WAR_KEY = os.getenv("GEMINI_WAR_KEY")
 GEMINI_WAR_MODEL = os.getenv("GEMINI_WAR_MODEL", "gemini-4-hydrogen")
+GEMINI_WAR_TIMEOUT = int(os.getenv("GEMINI_WAR_TIMEOUT", "240"))   # сколько секунд ждать ответ по войне (модель думает долго)
 GEMINI_WAR_THINKING = os.getenv("GEMINI_WAR_THINKING", "")   # low | medium | high | xhigh; пусто — по умолчанию модели
 
 # === OLLAMA (веб-поиск) ===
