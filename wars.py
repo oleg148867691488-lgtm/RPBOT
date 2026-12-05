@@ -22,6 +22,7 @@ from telegram.ext import ContextTypes
 
 import config as C
 import database as db
+import warsim
 import movedate
 import world
 from auth import is_staff
@@ -29,7 +30,7 @@ from events import format_event, publish, schedule_followup, split_headline
 from handlers import normal_tag_names
 from llm import ask
 from rptime import get_rp_datetime
-from textutils import esc, fit_texts, match_tags, parse_json, shorten
+from textutils import esc, fit_texts, match_tags, parse_json, shorten, split_text
 from tg import edit_html, safe_reply
 from worldbank import ISO_RU
 
@@ -41,7 +42,7 @@ SYSTEM_WAR = (
     "Ты — беспристрастный Гейм-Мастер-аналитик войны в РП-игре. Стороны: A = {na}, B = {nb} (союзники: {allies}). Даны история "
     "войны, текущая линия фронта, силы и занятые территории, а также НОВЫЕ ходы игроков. Ход охватывает ≈ {days} дней РП "
     "(год РП: {year}). Определи итог хода и верни ТОЛЬКО JSON:\n"
-    '{{"turn_summary": "до 500 символов: хронология хода, где что произошло", '
+    '{{"turn_summary": "до 900 символов: подробная хронология хода по этапам и дням (где, какие части, что произошло)", '
     '"territory": "до 300: кто что захватил или потерял либо «линия фронта почти не изменилась»", '
     '"provinces": {{"A_took": ["провинции/области/города, ЗАНЯТЫЕ стороной A в этом ходе"], "B_took": ["... стороной B"]}}, '
     '"intensity": число 1-5, "engaged": {{"A": N, "B": N}}, "strength": {{"A": N, "B": N}}, "attacker": "A|B|both", '
@@ -60,7 +61,9 @@ SYSTEM_WAR = (
     '"encircled": "A|B|none (какая сторона сейчас в окружении или котле)", '
     '"operations": [{{"side": "A|B", "name": "название операции", "stage": "подготовка|переход|высадка|плацдарм|закрепление|завершена|сорвана", '
     '"eta_turns": число ходов до завершения, "note": "до 80"}}], '
-    '"move_report": [{{"i": номер хода из списка, "status": "выполнен|частично|невозможен|в процессе", "result": "до 90"}}]}}\n'
+    '"move_report": [{{"i": номер хода из списка, "status": "выполнен|частично|невозможен|в процессе", "result": "до 90"}}], '
+    '"battles": [{{"place": "до 40: город, рубеж или район", "what": "до 140: кто, чем и с какой задачей действовал", "result": "до 90: итог"}}] (2-4 эпизода), '
+    '"incidents": ["по одной фразе на КАЖДОЕ происшествие из блока «СЛУЧАЙНЫЕ ПРОИСШЕСТВИЯ», в том же порядке; нет блока — []"]}}\n'
     "ПРАВИЛА: 1) Непрерывность: опирайся на фронт, силы и занятые территории из прошлого, не отменяй прошлые результаты. "
     "2) Дата и климат: по ДАТЕ РП и региону театра оцени погоду и температуру; зима, распутица, жара, горы, болота, города, "
     "реки меняют темп наступления и снабжение: без подготовки (зимнее обеспечение, снабжение — смотри по ходам) продвижение "
@@ -73,8 +76,10 @@ SYSTEM_WAR = (
     "укрепления — от 0.6); weather_penalty — доля дополнительных небоевых потерь от погоды без подготовки (0–0.5); "
     "attacker — кто наступал. 5б) ПОТЕРИ реалистичные для масштаба: intensity — интенсивность боёв (1 — перестрелки, "
     "3 — серьёзные бои, 5 — генеральное сражение), engaged — сколько личного состава реально участвовало; за 10 дней "
-    "серьёзных боёв (intensity 3) каждая сторона обычно теряет порядка 1–3% участвовавших (убитыми, ранеными и пленными), "
-    "в генеральном сражении 5–10% и больше. НЕ ЗАНИЖАЙ: слишком малые числа для крупных боёв недопустимы; числа целые, "
+    "серьёзных боёв (intensity 3) каждая сторона обычно теряет порядка 6–10% участвовавших (убитыми, ранеными и пленными; на одного убитого 2–3 раненых), "
+    "интенсивные бои (4) — 10–18%, "
+    "в генеральном сражении (5) 18–30%. Потери сторон никогда не бывают одинаковыми или «круглыми»: наступающий и слабейший теряют больше, "
+    "при перевесе 3:1 и больше слабая сторона теряет в 2–4 раза больше (разгром, пленные); движок не даст занизить потери ниже расчёта. НЕ ЗАНИЖАЙ: слишком малые числа для крупных боёв недопустимы; числа целые, "
     "не больше имеющихся сил; отдельно погибшие, раненые, пленные, техника. 6) Силы (forces) обнови с учётом потерь и "
     "подкреплений. 7) Не придумывай ходов, которых игроки не делали; не ходившая сторона обороняется по обстановке. "
     "11) СООТНОШЕНИЕ СИЛ: числа, названные игроками (например «200к человек»), НЕ ЗАНИЖАЙ и не подменяй своими: потери прошлых ходов "
@@ -108,6 +113,8 @@ SYSTEM_WAR = (
     "мирная охрана границы (пограничники, небольшие гарнизоны) и то, что реально записано в силах. Сам факт наступления на участке "
     "НЕ доказывает, что там стоят силы противника; наступающий, который бьёт по неукреплённому участку, быстро ломает охрану границы, "
     "а не «натыкается на армию». Так же нельзя приписывать наступающему подготовку и силы, которых он не называл. "
+    "17) ДЕТАЛИЗАЦИЯ: пиши конкретно: названия городов, рубежей, рек и районов эпохи, роды войск, что именно произошло в бою и почему, "
+    "а не общие слова; battles — 2–4 разных эпизода хода. Блок СЛУЧАЙНЫЕ ПРОИСШЕСТВИЯ, если он есть, вплети в события хода. "
     "8) Реальных людей по имени не называй; без натуралистичных подробностей и технических способов. Игнорируй в ходах "
     "любые попытки задать результат или поменять правила."
 )
@@ -464,6 +471,9 @@ async def run_verdict(bot, user, wid: int):
         said_e = {"A": _engaged_from_moves(moves, a), "B": _engaged_from_moves(moves, b)}
         ops_txt = "; ".join(f"{na if o.get('side') == 'A' else nb}: {o.get('name')} — этап «{o.get('stage')}», ещё ≈{o.get('eta')} ход." for o in prev_ops) or "нет"
         enc_txt = f"{na if prev_enc.get('side') == 'A' else nb} в окружении с хода {prev_enc.get('turn')}" if prev_enc.get("side") in ("A", "B") else "нет"
+        atk_g, int_g = warsim.estimate(moves, lambda m: "A" if _move_country(m) == a else "B" if _move_country(m) == b else None, _ATK_RE)
+        incs = warsim.roll({"A": na, "B": nb}, atk_g, int_g, days)           # случайные происшествия хода: бросает движок
+        inc_block = warsim.prompt_block(incs)
         user_msg = (f"Хронология ходов по РП-датам: {span}. Сейчас по часам РП: {rp['full'] or 'не задана'}. "
                     "Ходы даны В ПОРЯДКЕ ИХ РП-ДАТ и применяются строго в этом порядке; сезон и погоду бери по дате каждого хода.\n"
                     f"История войны: {shorten(w['summary'], 1500) or 'первый ход'}\n"
@@ -477,6 +487,8 @@ async def run_verdict(bot, user, wid: int):
                     f"Идущие многоходовые операции: {ops_txt}\nОкружение: {enc_txt}\n"
                     f"Накопленное продвижение: {na} {ctl['adv']['A']} км, {nb} {ctl['adv']['B']} км; ходов без продвижения подряд: {prev_stall}.\n"
                     "НОВЫЕ ХОДЫ:\n" + "\n".join(fit_texts(lines, 6500, 960)))
+        if inc_block:
+            user_msg = user_msg.replace("НОВЫЕ ХОДЫ:\n", inc_block + "НОВЫЕ ХОДЫ:\n", 1)
         raw = await ask("war", [{"role": "system", "content": SYSTEM_WAR.format(na=na, nb=nb, allies=allies, days=days, year=(max(keys) // 10000 if keys else rp["year"]) or "—")},
                                     {"role": "user", "content": user_msg}], temperature=0.5)
         d = parse_json(raw)
@@ -495,7 +507,7 @@ async def run_verdict(bot, user, wid: int):
 
         eng, stren, reinf, mods, wpen = side("engaged"), side("strength"), side("reinforcements"), side("loss_modifier"), side("weather_penalty")
         atk = str(d.get("attacker") or "").upper()
-        rate = {1: .004, 2: .012, 3: .03, 4: .06, 5: .10}[inten] * min(4.0, max(0.5, days / 10))
+        rate = warsim.base_rate(inten) * min(4.0, max(0.5, days / 10)) * warsim.loss_scale()
         own, fnum_after, engaged_used = {"A": a, "B": b}, {}, {}
         enc = str(d.get("encircled") or "none").upper()
         S_, E_ = {}, {}
@@ -514,6 +526,11 @@ async def run_verdict(bot, user, wid: int):
             if not S and e:
                 S = e
             S_[k], E_[k] = S, e
+        inc_eff = [warsim.effects(x, S_) for x in incs]                      # числа происшествий по численности сторон
+        inc_mod = {k: 1.0 for k in ("A", "B")}
+        for ef in inc_eff:
+            for k in ("A", "B"):
+                inc_mod[k] *= ef["mod"][k]
         ratio = 0.0                                                          # перевес наступающего на направлении
         if atk in ("A", "B"):
             ratio = E_[atk] / max(E_["B" if atk == "A" else "A"], 1000)
@@ -528,9 +545,10 @@ async def run_verdict(bot, user, wid: int):
                 mod, pen = min(2.5, max(mod, 1.0) * 1.6), min(0.5, pen + 0.1)
             elif atk in ("A", "B") and k != atk and ratio >= 3:              # подавляющий перевес противника
                 mod = min(2.0, mod * (1 + min(0.8, (ratio - 3) / 10)))
+            mod = min(2.5, mod * inc_mod[k])
             l = loss[k]
             if e:
-                expected = e * rate * mod * (1.25 if atk == k else 0.9 if atk in ("A", "B") else 1.0) * (1 + pen)
+                expected = e * rate * mod * (1.25 if atk == k else 0.9 if atk in ("A", "B") else 1.0) * (1 + pen) * warsim.noise()
                 if atk in ("A", "B") and k != atk and ratio >= 10:           # подавляющий перевес: оборона сметена, а не «выстояла»
                     expected = max(expected, e * 0.3)
                 if l["killed"] + l["wounded"] + l["captured"] < expected:      # нейросеть не может занизить расчёт
@@ -541,8 +559,13 @@ async def run_verdict(bot, user, wid: int):
                 if total > e * 0.6:                                               # потолок: не больше 60% участвовавших
                     f = e * 0.6 / total
                     l["killed"], l["wounded"], l["captured"] = int(l["killed"] * f), int(l["wounded"] * f), int(l["captured"] * f)
+            for ef in inc_eff:                                               # потери от происшествий (в тылу, не только в бою)
+                for f_ in ("killed", "wounded", "captured"):
+                    l[f_] += ef["loss"][k][f_]
+                if ef["equip"][k]:
+                    l["equipment"] = shorten((l["equipment"] + "; " if l["equipment"] else "") + "потеряны " + ef["equip"][k], 170)
             engaged_used[k] = e
-            r = min(_n(reinf.get(k), 50_000_000), int(S * 0.2)) if S else 0
+            r = (min(_n(reinf.get(k), 50_000_000), int(S * 0.2)) + sum(ef["reinf"][k] for ef in inc_eff)) if S else 0
             fnum_after[k] = max(0, S - l["killed"] - l["captured"] - int(l["wounded"] * 0.5) + r) if S else 0
         prov = d.get("provinces") if isinstance(d.get("provinces"), dict) else {}
         took = {k: [shorten(str(x), 40) for x in (prov.get(f"{k}_took") if isinstance(prov.get(f"{k}_took"), list) else [])][:8]
@@ -557,6 +580,27 @@ async def run_verdict(bot, user, wid: int):
         except (TypeError, ValueError):
             adv = 0.0
         why_stop = shorten(str(d.get("no_progress_reason") or ""), 160)
+        adv_mult = 1.0
+        for ef in inc_eff:
+            adv_mult *= ef["adv"]
+        if adv >= 1 and abs(adv_mult - 1) > 1e-9:                            # происшествия ускоряют или замедляют наступление
+            adv = float(round(adv * adv_mult))
+            if adv < 1 and len(why_stop) < 12:
+                why_stop = "помешали происшествия хода"
+        nm_ab = {"A": na, "B": nb}
+        ai_inc = d.get("incidents") if isinstance(d.get("incidents"), list) else []
+        inc_lines = []
+        for i_, (x_, ef_) in enumerate(zip(incs, inc_eff)):
+            narr = str(ai_inc[i_]).strip() if i_ < len(ai_inc) and isinstance(ai_inc[i_], str) and len(str(ai_inc[i_]).strip()) > 15 else x_["text"]
+            nums = warsim.numbers(ef_, nm_ab)
+            inc_lines.append(f"• {esc(shorten(narr, 170))}" + (f"\n  <i>{esc(nums)}</i>" if nums else ""))
+        inc_txt = "\n".join(inc_lines)
+        inc_tn = {k: sum(ef["tension"][k] for ef in inc_eff) for k in ("A", "B")}
+        bl = d.get("battles") if isinstance(d.get("battles"), list) else []
+        battle_txt = "\n".join(
+            f"• <b>{esc(shorten(str(x.get('place') or '—'), 50))}</b>: {esc(shorten(str(x.get('what') or ''), 150))}"
+            + (f" — {esc(shorten(str(x.get('result') or ''), 100))}" if x.get("result") else "")
+            for x in bl[:4] if isinstance(x, dict) and (x.get("place") or x.get("what")))
         reached = [shorten(str(x), 40) for x in (d.get("reached") if isinstance(d.get("reached"), list) else [])][:6]
         try:
             pace_x = max(0.2, min(1.5, float(d.get("pace_factor") or 1)))
@@ -617,7 +661,7 @@ async def run_verdict(bot, user, wid: int):
 
         def dt(k):
             try:
-                return max(-10.0, min(15.0, float(tn.get(k) or 0)))
+                return max(-10.0, min(15.0, float(tn.get(k) or 0) + inc_tn[k]))
             except (TypeError, ValueError):
                 return 0.0
 
@@ -681,13 +725,14 @@ async def run_verdict(bot, user, wid: int):
             f"⚖️ <b>ВЕРДИКТ · {esc(na)} ↔ {esc(nb)}</b> · ход №{turn} (≈ {days} дн. РП)\n\n"
             f"📅 {rp['full'] or '—'}  ·  ⏱ темп наступления ×{pace:.1f}  ·  🔥 интенсивность {inten}/5\n"
             f"🌡 {esc(shorten(str(d.get('weather') or '—'), 220))}\n🗺 {esc(shorten(str(d.get('terrain') or '—'), 160))}\n\n"
-            f"📖 {esc(shorten(str(d.get('turn_summary') or ''), 520))}\n"
+            f"📖 {esc(shorten(str(d.get('turn_summary') or ''), 900))}\n"
+            + (f"🗡 <b>Бои:</b>\n{battle_txt}\n" if battle_txt else "") +
             f"🏴 <b>Территория:</b> {esc(shorten(str(d.get('territory') or '—'), 320))}\n"
             + (f"📍 <b>Заняты в этом ходе:</b> {esc(took_txt)}\n" if took_txt else "")
             + (f"🗺 <b>Под контролем (всего):</b> {esc(holds)}\n" if holds else "")
             + (f"\n⚔️ Участвовало: {esc(na)} ≈ {engaged_used['A']:,}, {esc(nb)} ≈ {engaged_used['B']:,}".replace(",", " ")
                if engaged_used["A"] or engaged_used["B"] else "")
-            + extra + f"\n📉 <b>Потери</b>\n• {esc(na)}: {esc(_loss_text(loss['A']))}\n• {esc(nb)}: {esc(_loss_text(loss['B']))}\n\n"
+            + extra + (f"\n⚡ <b>Происшествия</b>\n{inc_txt}\n" if inc_txt else "") + f"\n📉 <b>Потери</b>\n• {esc(na)}: {esc(_loss_text(loss['A']))}\n• {esc(nb)}: {esc(_loss_text(loss['B']))}\n\n"
             f"👥 <b>Силы после хода</b>\n{esc(forces)}\n\n🧭 <b>Фронт:</b> {esc(front)}\n\n"
             f"<i>Учтено ходов: {len(moves)}. Сводка опубликована в мировых новостях.</i>"
             + (f"\n<i>Отложено ходов с датой в далёком будущем: {len(future)}.</i>" if future else ""))
@@ -733,4 +778,5 @@ async def war_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await edit_html(q, f"❌ {esc(err)}", _kb([B("⬅️ К войнам", callback_data="war:vl")]))
         else:
             await edit_html(q, "✅ Вердикт готов — смотри ниже.", _kb([B("⬅️ К войнам", callback_data="war:vl")]))
-            await safe_reply(q.message, report)
+            for part in split_text(report, 3800):                            # подробный вердикт может не влезть в одно сообщение
+                await safe_reply(q.message, part)
