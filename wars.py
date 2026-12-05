@@ -477,7 +477,7 @@ async def run_verdict(bot, user, wid: int):
                     f"Идущие многоходовые операции: {ops_txt}\nОкружение: {enc_txt}\n"
                     f"Накопленное продвижение: {na} {ctl['adv']['A']} км, {nb} {ctl['adv']['B']} км; ходов без продвижения подряд: {prev_stall}.\n"
                     "НОВЫЕ ХОДЫ:\n" + "\n".join(fit_texts(lines, 6500, 960)))
-        raw = await ask("verdict", [{"role": "system", "content": SYSTEM_WAR.format(na=na, nb=nb, allies=allies, days=days, year=(max(keys) // 10000 if keys else rp["year"]) or "—")},
+        raw = await ask("war", [{"role": "system", "content": SYSTEM_WAR.format(na=na, nb=nb, allies=allies, days=days, year=(max(keys) // 10000 if keys else rp["year"]) or "—")},
                                     {"role": "user", "content": user_msg}], temperature=0.5)
         d = parse_json(raw)
         if not d:

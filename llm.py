@@ -99,12 +99,13 @@ async def call_groq(role: str, messages: list, temperature: float = 0.3):
     return None
 
 
-_gemini_dead_until = 0.0
+_gemini_dead: dict = {}   # модель -> до какого времени пропускаем (после 404)
 
 
-async def call_gemini(messages: list, temperature: float = 0.3):
-    global _gemini_dead_until
-    if not C.GEMINI_KEY or time.time() < _gemini_dead_until:
+async def call_gemini(messages: list, temperature: float = 0.3, key: str = None, model: str = None, thinking: str = ""):
+    """Запасной Gemini (по умолчанию GEMINI_KEY / GEMINI_MODEL) или заданные key/model (вердикты войн)."""
+    key, model = key or C.GEMINI_KEY, model or C.GEMINI_MODEL
+    if not key or _gemini_dead.get(model, 0) > time.time():
         return None
     system_prompt, contents = "", []
     for m in messages:
@@ -118,29 +119,41 @@ async def call_gemini(messages: list, temperature: float = 0.3):
     if not contents:
         contents = [{"role": "user", "parts": [{"text": system_prompt or "Привет"}]}]
         system_prompt = ""
-    payload = {"contents": contents, "generationConfig": {"temperature": temperature}}
+    gen = {"temperature": temperature}
+    if thinking:
+        gen["thinkingConfig"] = {"thinkingLevel": thinking}
+    payload = {"contents": contents, "generationConfig": gen}
     if system_prompt:
         payload["system_instruction"] = {"parts": [{"text": system_prompt}]}
     try:
         resp = await get_client().post(
-            C.GEMINI_URL.format(model=C.GEMINI_MODEL),
-            params={"key": C.GEMINI_KEY}, json=payload,
+            C.GEMINI_URL.format(model=model),
+            params={"key": key}, json=payload,
         )
         if resp.status_code == 200:
             parts = resp.json()["candidates"][0]["content"]["parts"]
-            return clean("".join(p.get("text", "") for p in parts)) or None
+            return clean("".join(p.get("text", "") for p in parts if not p.get("thought"))) or None
         if resp.status_code == 404:
-            _gemini_dead_until = time.time() + 1800
-            log.error("Gemini: модель %s недоступна. Задай актуальную в GEMINI_MODEL.", C.GEMINI_MODEL)
+            _gemini_dead[model] = time.time() + 1800
+            log.error("Gemini: модель %s недоступна. Задай актуальную в GEMINI_MODEL / GEMINI_WAR_MODEL.", model)
         else:
-            log.warning("Gemini status=%s: %s", resp.status_code, resp.text[:300])
+            log.warning("Gemini (%s) status=%s: %s", model, resp.status_code, resp.text[:300])
     except (httpx.HTTPError, KeyError, IndexError, ValueError) as e:
-        log.warning("Gemini ошибка: %s", type(e).__name__)
+        log.warning("Gemini (%s) ошибка: %s", model, type(e).__name__)
     return None
 
 
 async def ask(role: str, messages: list, temperature: float = 0.3):
-    """Groq (цепочка) -> Gemini. Возвращает текст или None."""
+    """Groq (цепочка) -> Gemini. Возвращает текст или None.
+    role='war' — вердикты по войнам: сначала отдельный Gemini (GEMINI_WAR_KEY, Gemini 4 Hydrogen), при сбое — обычная цепочка 'verdict'."""
+    if role == "war":
+        if C.GEMINI_WAR_KEY:
+            result = await call_gemini(messages, temperature, key=C.GEMINI_WAR_KEY, model=C.GEMINI_WAR_MODEL,
+                                       thinking=C.GEMINI_WAR_THINKING)
+            if result:
+                return result
+            log.warning("Gemini для войн не ответил, перехожу на обычную цепочку")
+        role = "verdict"
     result = await call_groq(role, messages, temperature)
     if result:
         return result

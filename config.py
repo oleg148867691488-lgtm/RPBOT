@@ -77,6 +77,10 @@ MODELS = {
 GEMINI_KEY = os.getenv("GEMINI_KEY")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")  # gemini-2.0-flash отключён Google
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+# Отдельный ключ и модель только для вердиктов по войнам (Gemini 4 Hydrogen). Нет GEMINI_WAR_KEY — войны идут по обычной цепочке.
+GEMINI_WAR_KEY = os.getenv("GEMINI_WAR_KEY")
+GEMINI_WAR_MODEL = os.getenv("GEMINI_WAR_MODEL", "gemini-4-hydrogen")
+GEMINI_WAR_THINKING = os.getenv("GEMINI_WAR_THINKING", "")   # low | medium | high | xhigh; пусто — по умолчанию модели
 
 # === OLLAMA (веб-поиск) ===
 OLLAMA_KEY = os.getenv("OLLAMA_KEY")
