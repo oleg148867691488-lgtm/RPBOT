@@ -14,12 +14,14 @@ import time
 from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as M, Update
 from telegram.ext import ContextTypes
 
+import anketacheck
 import database as db
 import players
 import world
 import worldbank as wb
 from auth import is_owner, is_staff
 from textutils import esc
+from rptime import get_rp_datetime
 from tg import edit_html, safe_reply
 from worldbank import ISO_RU, find_countries
 
@@ -164,6 +166,16 @@ def _country_name_error(name: str):
     return None
 
 
+_GENERIC = {"республика", "королевство", "княжество", "государство", "народная", "демократическая", "исламская",
+            "социалистическая", "арабская", "великое", "герцогство", "султанат", "эмират", "федеративная", "союзная"}
+
+
+def _same_name(label: str, name: str) -> bool:
+    """Официальное длинное название («Республика Беларусь») — та же страна, что «Беларусь»; «Новая Россия» — нет."""
+    core = " ".join(w for w in _norm(name).split() if w not in _GENERIC)
+    return core == _norm(label) or _norm(name) == _norm(label)
+
+
 def plan(kind: str, fields: dict):
     """Что сделаем при одобрении: dict(code|None, label, how, warn[], error|None, can_new)."""
     name = fields.get("name", "").strip()
@@ -191,7 +203,7 @@ def plan(kind: str, fields: dict):
     if found:
         iso = found[0]
         out.update(code=iso, label=ISO_RU.get(iso, iso), how="страна из списка")
-        if _norm(ISO_RU.get(iso, "")) != _norm(name):
+        if not _same_name(ISO_RU.get(iso, ""), name):
             out["warn"].append(f"в анкете «{name}», бот распознал как «{ISO_RU.get(iso, iso)}». "
                                "Если это та же страна — жми «Одобрить», если другая — «🆕 Как новую страну».")
             out["can_new"] = True
@@ -208,7 +220,7 @@ def _owner_of(code: str, except_uid: int):
 
 # ---------------------------------------------------------------- команда /anketa
 
-def _summary(entry: dict, pl: dict) -> str:
+def _summary(entry: dict, pl: dict, chk: dict = None) -> str:
     kind, f = entry["kind"], entry["fields"]
     head = "🏛 АНКЕТА · государство" if kind == "country" else "🏢 АНКЕТА · организация"
     lines = [f"📝 <b>{head}</b>",
@@ -221,10 +233,6 @@ def _summary(entry: dict, pl: dict) -> str:
     miss = [lab for key, lab, _ in _fields(kind) if key in RECOMMENDED[kind] and not _filled(f.get(key))]
     if miss:
         warn.append("не заполнено: " + ", ".join(miss))
-    yuz = f.get("yuz", "").lstrip("@ ").lower()
-    nick = entry.get("username", "").lower()
-    if yuz and nick and yuz != nick:
-        warn.append(f"юз в анкете «{f['yuz']}» ≠ ник автора @{entry['username']}")
     cur = world.mycountry(entry["uid"])
     if cur:
         warn.append(f"сейчас у игрока «{ISO_RU.get(cur, cur)}» — будет заменено")
@@ -233,11 +241,17 @@ def _summary(entry: dict, pl: dict) -> str:
         warn.append(f"в этой стране/организации уже есть игроков: {len(others)}")
     if pl["code"] and world._load("profiles", {}).get(pl["code"]):
         warn.append("у неё уже есть анкета — будет заменена")
-    if warn:
+    if chk:
+        e, w, ok = chk["errors"], chk["warns"], chk["oks"]
+        lines += ["", f"🔎 <b>Проверка данных</b>: ⛔ {len(e)} · ⚠️ {len(w) + len(warn)} · ✅ {len(ok)}"]
+        lines += [f"⛔ {esc(x)}" for x in e[:8]]
+        lines += [f"⚠️ {esc(x)}" for x in (w + warn)[:8]]
+        lines += [f"✅ {esc(x)}" for x in ok[:5]]
+    elif warn:
         lines += ["", "⚠️ " + "\n⚠️ ".join(esc(w) for w in warn)]
     if pl["error"]:
         lines += ["", f"⛔ {esc(pl['error'])}"]
-    return "\n".join(lines)[:3800]
+    return "\n".join(lines)[:3900]
 
 
 async def anketa_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -260,15 +274,20 @@ async def anketa_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
              "full": user.full_name or "", "chat": target.chat_id, "mid": target.message_id,
              "photo": target.photo[-1].file_id if target.photo else "", "by": admin.id, "ts": int(time.time())}
     pl = plan(kind, fields)
+    chk = await anketacheck.check(kind, fields, pl, entry, get_rp_datetime().get("year"))
+    entry["errors"], entry["warns"] = chk["errors"][:8], chk["warns"][:8]            # пригодятся в тексте отказа игроку
     tok = await db.arun(_put, entry)
     rows = []
     if not pl["error"]:
-        rows.append([B("✅ Одобрить", callback_data=f"an:y:{tok}"), B("❌ Отклонить", callback_data=f"an:n:{tok}")])
+        if chk["errors"]:                                     # проверка не пройдена: основная кнопка — отказ
+            rows.append([B("❌ Отклонить", callback_data=f"an:n:{tok}"), B("⚠️ Одобрить всё равно", callback_data=f"an:y:{tok}")])
+        else:
+            rows.append([B("✅ Одобрить", callback_data=f"an:y:{tok}"), B("❌ Отклонить", callback_data=f"an:n:{tok}")])
         if pl["can_new"]:
             rows.append([B("🆕 Как новую страну", callback_data=f"an:z:{tok}")])
     else:
         rows.append([B("❌ Отклонить", callback_data=f"an:n:{tok}")])
-    await safe_reply(target, _summary(entry, pl), reply_markup=M(rows))
+    await safe_reply(target, _summary(entry, pl, chk), reply_markup=M(rows))
 
 
 # ---------------------------------------------------------------- применение
@@ -322,7 +341,9 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if act == "n":
         await q.answer("Отклонено")
         await edit_html(q, f"❌ Анкета <b>{esc(entry['nick'])}</b> отклонена ({esc(admin)}).")
-        text = "❌ Анкета отклонена админом. Поправь её и отправь заново."
+        why = entry.get("errors") or entry.get("warns") or []
+        text = ("❌ Анкета отклонена админом. Поправь её и отправь заново."
+                + ("\n\n<b>Что не так:</b>\n" + "\n".join(f"• {esc(x)}" for x in why[:6]) if why else ""))
     else:
         code, label, err = await db.arun(_apply, entry, act == "z")
         if err:
@@ -383,3 +404,28 @@ async def card_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except Exception:
             pass
     await safe_reply(msg, text)
+
+
+async def checkanketa_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/checkanketa — любой игрок проверяет анкету заранее: ответом на сообщение с ней (или текст сразу после команды)."""
+    msg, user = update.effective_message, update.effective_user
+    src = msg.reply_to_message
+    text = (src.text or src.caption or "") if src else ""
+    if not text:
+        raw = msg.text or msg.caption or ""
+        text = raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else ""
+    author = src.from_user if (src and src.from_user and not src.from_user.is_bot) else user
+    kind, fields = parse(text)
+    if not kind:
+        await safe_reply(msg, "↩️ Ответь командой <code>/checkanketa</code> на сообщение с анкетой (или вставь её текст после команды). "
+                              "Бот проверит числа и данные, ничего не отправляя админам.")
+        return
+    entry = {"username": author.username or "", "uid": author.id}
+    pl = plan(kind, fields)
+    chk = await anketacheck.check(kind, fields, pl, entry, get_rp_datetime().get("year"))
+    e, w, ok = chk["errors"], chk["warns"], chk["oks"]
+    head = "⛔ Анкета не пройдёт проверку" if e else "⚠️ Есть замечания" if (w or pl["error"]) else "✅ Всё выглядит хорошо"
+    lines = [f"🔎 <b>{head}</b>"] + ([f"⛔ {esc(pl['error'])}"] if pl["error"] else [])
+    lines += [f"⛔ {esc(x)}" for x in e[:8]] + [f"⚠️ {esc(x)}" for x in w[:8]] + [f"✅ {esc(x)}" for x in ok[:4]]
+    lines.append("\n<i>Это самопроверка: админу ничего не ушло. Отправь анкету в чат, админ ответит на неё командой /anketa.</i>")
+    await safe_reply(msg, "\n".join(lines)[:3900])

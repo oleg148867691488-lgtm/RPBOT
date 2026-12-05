@@ -270,6 +270,7 @@ def main():
     app.add_handler(CommandHandler("clearorg", players.clearorg_command))
     app.add_handler(CommandHandler("delorg", players.delorg_command))
     app.add_handler(CommandHandler("anketa", anketa.anketa_command))
+    app.add_handler(CommandHandler("checkanketa", anketa.checkanketa_command))
     app.add_handler(CommandHandler("card", anketa.card_command))
     app.add_handler(CommandHandler("security", gc.security_command))
     app.add_handler(CommandHandler("event", gc.event_command))

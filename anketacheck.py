@@ -1,0 +1,321 @@
+"""
+ANKETACHECK.PY — проверка данных в анкете игрока.
+
+Что проверяется у государства:
+• числа: «70 млрд», «9 млн», «60 тыс», «$1.2 trillion» разбираются в числа; текст вместо числа — ошибка;
+• согласованность: ВВП на душу ≈ ВВП / население; армия и резерв — разумная доля населения; бюджет — разумная доля ВВП;
+• реальная страна — сверка со Всемирным банком на РП-год (население, ВВП, ВВП на душу, численность вооружённых сил),
+  столица, континент, ядерное оружие (есть ли оно у страны на самом деле);
+• выдуманная страна — столица не должна быть столицей другой страны, континент должен быть континентом.
+У организации: численность и бюджет — числа, бюджет на человека не фантастический, штаб указан.
+Везде: ссылки и @ники в полях, «юз» совпадает с автором.
+Итог: ошибки (⛔ — анкета не проходит), предупреждения (⚠️ — решает админ), подтверждённое (✅).
+"""
+import asyncio
+import logging
+import re
+
+import geo
+from worldbank import ISO_RU, fetch_value
+
+log = logging.getLogger(__name__)
+
+_UNITS = (("трлн", 1e12), ("триллион", 1e12), ("trillion", 1e12), ("млрд", 1e9), ("миллиард", 1e9), ("billion", 1e9), ("bn", 1e9),
+          ("млн", 1e6), ("миллион", 1e6), ("million", 1e6), ("mln", 1e6), ("тыс", 1e3), ("thousand", 1e3))
+_SHORT = {"k": 1e3, "к": 1e3, "m": 1e6, "м": 1e6, "b": 1e9, "t": 1e12}
+_NUM = r"(\d[\d \u00a0]*(?:[.,]\d+)?)"
+_RANGE = re.compile(_NUM + r"\s*[-–—]\s*" + r"(\d[\d \u00a0]*(?:[.,]\d+)?)")
+NUCLEAR = {"USA", "RUS", "GBR", "FRA", "CHN", "IND", "PAK", "PRK", "ISR"}
+_NONE = re.compile(r"^(?:нет|не\s+имеет|отсутств\w*|без|0|никак\w*|-|—)\b", re.I)
+_YES = re.compile(r"(?:есть|имеет|да\b|обладает|владеет)", re.I)
+_LINK = re.compile(r"https?://|t\.me|www\.|@\w{3,}", re.I)
+
+# регион из geo.py → континент
+_CONT = {"NAM": "северная америка", "CAR": "северная америка", "SAM": "южная америка", "WEU": "европа", "NEU": "европа", "CEU": "европа",
+         "BAL": "европа", "EEU": "европа", "CAU": "азия", "CAS": "азия", "ME": "азия", "SAS": "азия", "SEA": "азия", "EAS": "азия",
+         "NAF": "африка", "SSA": "африка", "OCE": "океания"}
+_TRANS = {"RUS": {"европа", "азия"}, "TUR": {"европа", "азия"}, "KAZ": {"азия", "европа"}, "EGY": {"африка", "азия"},
+          "AZE": {"азия", "европа"}, "GEO": {"азия", "европа"}, "ARM": {"азия", "европа"}, "CYP": {"европа", "азия"}}
+
+
+def parse_number(text) -> float | None:
+    """«70 млрд» → 7e10, «9,2 млн» → 9.2e6, «60-70 тыс» → 65000, «$1.2 trillion» → 1.2e12, «7 500» → 7500. Нет числа — None."""
+    t = (text or "").lower().replace("≈", " ").replace("~", " ").replace("$", " ").replace("€", " ").replace("около", " ")
+    m = _RANGE.search(t)
+    if m:
+        a, b, tail = m.group(1), m.group(2), t[m.end():]
+        va, vb = _to_float(a), _to_float(b)
+        if va is None or vb is None:
+            return None
+        return (va + vb) / 2 * _unit(tail)
+    m = re.search(_NUM, t)
+    if not m:
+        return None
+    v = _to_float(m.group(1))
+    return None if v is None else v * _unit(t[m.end():])
+
+
+def _to_float(s: str):
+    s = re.sub(r"[ \u00a0]", "", s).replace(",", ".")
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def _unit(tail: str) -> float:
+    tail = tail.strip()
+    for name, mult in _UNITS:
+        if tail.startswith(name):
+            return mult
+    m = re.match(r"([kmbtкмт])\b", tail)
+    return _SHORT.get(m.group(1), 1.0) if m else 1.0
+
+
+def _has_unit(text: str) -> bool:
+    return any(n in (text or "").lower() for n, _m in _UNITS) or bool(re.search(r"\d\s*[kmbtкмт]\b", (text or "").lower()))
+
+
+def fmt(n: float) -> str:
+    for lim, suf in ((1e12, "трлн"), (1e9, "млрд"), (1e6, "млн"), (1e3, "тыс")):
+        if abs(n) >= lim:
+            v = n / lim
+            return f"{v:.1f}".rstrip("0").rstrip(".").replace(".", ",") + f" {suf}"
+    return f"{n:.0f}"
+
+
+def _norm(s: str) -> str:
+    s = re.sub(r"\(.*?\)", " ", (s or "").lower().replace("ё", "е"))
+    return re.sub(r"[^\w]+", " ", s).strip()
+
+
+def continent_of(text: str):
+    t = (text or "").lower()
+    if "евраз" in t:
+        return "евразия"
+    if "европ" in t:
+        return "европа"
+    if "афри" in t:
+        return "африка"
+    if "австрал" in t or "океан" in t:
+        return "океания"
+    if "антаркт" in t:
+        return "антарктида"
+    if "америк" in t:
+        if "южн" in t:
+            return "южная америка"
+        if "северн" in t:
+            return "северная америка"
+        return "америка"
+    if "ази" in t:
+        return "азия"
+    return None
+
+
+def _is_real(code) -> bool:
+    return bool(code) and not str(code).startswith("X_") and code in ISO_RU
+
+
+async def _wb(iso: str, code: str, year):
+    try:
+        res = await fetch_value(iso, code, year)
+        return float(res[0]) if res and res[0] else None
+    except Exception as e:
+        log.info("Всемирный банк (%s, %s) недоступен: %s", iso, code, type(e).__name__)
+        return None
+
+
+def _cmp(label: str, claim: float, real: float, out: dict, err_x: float, warn_x: float = 1.5, unit: str = ""):
+    """Сверка заявленного с реальным: в пределах warn_x — ✅, до err_x — ⚠️, дальше — ⛔."""
+    if not claim or not real:
+        return
+    k = max(claim, real) / min(claim, real)
+    word = "больше" if claim > real else "меньше"
+    if k < warn_x:
+        out["oks"].append(f"{label} совпадает с реальным (≈{fmt(real)}{unit})")
+    elif k < err_x:
+        out["warns"].append(f"{label}: в анкете {fmt(claim)}{unit}, в реальности ≈{fmt(real)}{unit} (в {k:.1f} раза {word})")
+    else:
+        out["errors"].append(f"{label}: в анкете {fmt(claim)}{unit}, в реальности ≈{fmt(real)}{unit} — расхождение в {k:.1f} раза")
+
+
+async def check(kind: str, fields: dict, plan: dict, entry: dict, year=None) -> dict:
+    """Возвращает {'errors': [...], 'warns': [...], 'oks': [...]}."""
+    out = {"errors": [], "warns": [], "oks": []}
+    f = {k: (v or "").strip() for k, v in fields.items()}
+    # --- общее: ссылки и @ники в полях, юз
+    for k, v in f.items():
+        if k not in ("yuz",) and _LINK.search(v):
+            out["warns"].append("в поле есть ссылка или @ник: " + v[:40])
+            break
+    yuz, nick = f.get("yuz", "").lstrip("@ ").lower(), (entry.get("username") or "").lower()
+    if not yuz:
+        out["warns"].append("не указан «юз»")
+    elif nick and yuz != nick:
+        out["warns"].append(f"юз в анкете «{f['yuz']}» не совпадает с ником автора @{entry['username']}")
+    elif nick:
+        out["oks"].append("юз совпадает с автором")
+    if kind == "org":
+        _check_org(f, out)
+    else:
+        await _check_country(f, plan, out, year)
+    return out
+
+
+def _check_org(f: dict, out: dict):
+    size = parse_number(f.get("size")) if f.get("size") else None
+    budget = parse_number(f.get("budget")) if f.get("budget") else None
+    if f.get("size") and size is None:
+        out["errors"].append(f"«Численность» — не число: «{f['size'][:30]}»")
+    elif size is not None:
+        if size < 1:
+            out["errors"].append("численность меньше одного человека")
+        elif size > 1e7:
+            out["errors"].append(f"численность {fmt(size)} — больше любой реальной организации")
+        elif size > 2e6:
+            out["warns"].append(f"численность {fmt(size)} — очень много, нужно подтверждение админа")
+    if f.get("budget") and budget is None and not _NONE.match(f["budget"]):
+        out["warns"].append(f"«Бюджет» без числа: «{f['budget'][:30]}»")
+    if size and budget and size >= 1:
+        per = budget / size
+        if per > 5e6:
+            out["warns"].append(f"бюджет на одного участника ≈{fmt(per)} — слишком щедро")
+        elif per < 1 and budget > 0:
+            out["warns"].append("бюджет на одного участника меньше доллара — нереалистично мало")
+        else:
+            out["oks"].append(f"бюджет на участника ≈{fmt(per)} — выглядит правдоподобно")
+    if not f.get("hq"):
+        out["warns"].append("не указана штаб-квартира")
+    if not f.get("leader"):
+        out["warns"].append("не указан руководитель")
+    if not f.get("type"):
+        out["warns"].append("не указан тип организации")
+    if not f.get("flag"):
+        out["warns"].append("не указан флаг / символика")
+
+
+async def _check_country(f: dict, plan: dict, out: dict, year):
+    code = plan.get("code") if plan else None
+    real = _is_real(code)
+    names = {"gdp": "ВВП", "gdp_pc": "ВВП на душу", "budget": "Гос. бюджет", "pop": "Население", "army": "Регулярная армия", "reserve": "Резерв"}
+    n = {}
+    for k, label in names.items():
+        raw = f.get(k, "")
+        if not raw or raw in ("-", "—", "–", "?"):
+            continue
+        v = parse_number(raw)
+        if v is None:
+            if k == "reserve" and _NONE.match(raw):
+                n[k] = 0.0
+                continue
+            out["errors"].append(f"«{label}» — не число: «{raw[:30]}»")
+            continue
+        if v < 0:
+            out["errors"].append(f"«{label}» отрицательное")
+            continue
+        if k in ("gdp", "budget") and v < 1e6 and not _has_unit(raw):
+            out["warns"].append(f"«{label}»: {raw[:25]} — укажи единицы (тыс/млн/млрд/трлн)")
+        if k == "pop" and v < 1000 and not _has_unit(raw):
+            out["warns"].append(f"«Население»: {raw[:25]} — укажи единицы (тыс/млн)")
+        n[k] = v
+    gdp, pc, bud, pop, army, res = (n.get(k) for k in ("gdp", "gdp_pc", "budget", "pop", "army", "reserve"))
+
+    # --- согласованность внутри анкеты
+    if pop:
+        if pop > 1.6e9 and code not in ("CHN", "IND"):
+            out["errors"].append(f"население {fmt(pop)} — больше любой страны мира")
+        elif pop < 500:
+            out["warns"].append(f"население всего {fmt(pop)} человек")
+    if gdp and pop:
+        calc = gdp / pop
+        if pc:
+            k = max(calc, pc) / min(calc, pc)
+            if k > 3:
+                out["errors"].append(f"ВВП на душу не сходится: ВВП / население = {fmt(calc)}, а указано {fmt(pc)}")
+            elif k > 1.5:
+                out["warns"].append(f"ВВП на душу немного не сходится: по расчёту ≈{fmt(calc)}, указано {fmt(pc)}")
+            else:
+                out["oks"].append(f"ВВП на душу сходится с ВВП и населением (≈{fmt(calc)})")
+        else:
+            out["oks"].append(f"ВВП на душу по расчёту ≈{fmt(calc)}")
+    pcv = pc or (gdp / pop if gdp and pop else None)
+    if pcv:
+        if pcv < 50 or pcv > 500_000:
+            out["errors"].append(f"ВВП на душу {fmt(pcv)} — таких значений в мире нет")
+        elif pcv < 200 or pcv > 200_000:
+            out["warns"].append(f"ВВП на душу {fmt(pcv)} — крайне необычно")
+    if army and pop:
+        share = army / pop
+        if share > 0.06:
+            out["errors"].append(f"регулярная армия {fmt(army)} — это {share:.0%} населения, так не бывает")
+        elif share > 0.03:
+            out["warns"].append(f"регулярная армия — {share:.1%} населения (очень милитаризованная страна)")
+        else:
+            out["oks"].append(f"регулярная армия — {share:.1%} населения: разумно")
+        if res is not None:
+            tot = (army + res) / pop
+            if tot > 0.35:
+                out["errors"].append(f"армия и резерв вместе — {tot:.0%} населения, так не бывает")
+            elif tot > 0.15:
+                out["warns"].append(f"армия и резерв вместе — {tot:.0%} населения, очень много")
+    if bud and gdp:
+        share = bud / gdp
+        if share > 1.5:
+            out["errors"].append(f"гос. бюджет {fmt(bud)} больше ВВП в {share:.1f} раза")
+        elif share > 0.65 or share < 0.05:
+            out["warns"].append(f"гос. бюджет — {share:.0%} от ВВП, обычно 15–50%")
+        else:
+            out["oks"].append(f"гос. бюджет — {share:.0%} от ВВП: разумно")
+
+    # --- ядерное оружие
+    raw = f.get("nukes", "")
+    if raw and raw not in ("-", "—", "?"):
+        cnt = 0.0 if _NONE.match(raw) else parse_number(raw)
+        has = (cnt or 0) > 0 or (cnt is None and bool(_YES.search(raw)))
+        if cnt and cnt > 20000:
+            out["errors"].append(f"боезарядов {fmt(cnt)} — больше арсеналов всех стран мира вместе")
+        if has and real and code not in NUCLEAR:
+            out["warns"].append("у этой страны в реальности нет ядерного оружия — нужно решение админа")
+        elif has and not real:
+            out["warns"].append("выдуманная страна заявляет ядерное оружие — нужно решение админа")
+        elif not has and real and code in NUCLEAR:
+            out["warns"].append("в реальности у страны есть ядерное оружие, а в анкете «нет»")
+        elif real:
+            out["oks"].append("ядерный статус совпадает с реальным")
+
+    # --- столица и континент
+    cap = f.get("capital", "")
+    if cap:
+        from wikiphoto import CAPITALS
+        if real and CAPITALS.get(code):
+            if _norm(cap) in _norm(CAPITALS[code]) or _norm(CAPITALS[code]) in _norm(cap):
+                out["oks"].append("столица совпадает с реальной")
+            else:
+                out["warns"].append(f"в реальности столица — {CAPITALS[code].split(' (')[0]} (в анкете: {cap[:30]})")
+        elif not real:
+            other = next((i for i, c in CAPITALS.items() if _norm(c) == _norm(cap)), None)
+            if other:
+                out["warns"].append(f"{cap[:30]} — столица другой страны ({ISO_RU.get(other, other)})")
+    cont_text = f.get("continent", "")
+    if cont_text:
+        cont = continent_of(cont_text)
+        if not cont:
+            out["warns"].append(f"«{cont_text[:25]}» не похоже на континент")
+        elif real and code in geo.REGION:
+            true = _TRANS.get(code) or {_CONT.get(geo.REGION[code])}
+            if cont in true or cont == "евразия" and true & {"европа", "азия"} or cont == "америка" and true & {"северная америка", "южная америка"}:
+                out["oks"].append("континент указан верно")
+            else:
+                out["warns"].append(f"континент: в реальности {' / '.join(sorted(x for x in true if x)).capitalize()}, в анкете «{cont_text[:25]}»")
+
+    # --- реальные данные Всемирного банка
+    if real:
+        res_wb = await asyncio.gather(_wb(code, "SP.POP.TOTL", year), _wb(code, "NY.GDP.MKTP.CD", year),
+                                      _wb(code, "NY.GDP.PCAP.CD", year), _wb(code, "MS.MIL.TOTL.P1", year))
+        r_pop, r_gdp, r_pc, r_army = res_wb
+        if not any(res_wb):
+            out["warns"].append("не смог сверить числа со Всемирным банком (сервис недоступен или нет данных)")
+        _cmp("Население", pop, r_pop, out, err_x=3.0)
+        _cmp("ВВП", gdp, r_gdp, out, err_x=4.0)
+        _cmp("ВВП на душу", pc, r_pc, out, err_x=4.0)
+        _cmp("Регулярная армия", army, r_army, out, err_x=4.0, warn_x=2.0)
