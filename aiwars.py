@@ -81,12 +81,17 @@ def alliances() -> list:
     return [tuple(p) for p in _get("alliances", []) if len(p) == 2]
 
 
-def allies_of(iso: str) -> set:
-    return {b if a == iso else a for a, b in alliances() if iso in (a, b)}
+def allies_of(iso: str, with_blocs: bool = True) -> set:
+    """Союзники страны: парные союзы + остальные члены её живых блоков (НАТО и др., см. blocs.py)."""
+    pairs = {b if a == iso else a for a, b in alliances() if iso in (a, b)}
+    if with_blocs:
+        import blocs
+        pairs |= blocs.allies(iso)
+    return pairs
 
 
 def add_alliance(a: str, b: str) -> bool:
-    if a == b or b in allies_of(a):
+    if a == b or b in allies_of(a, with_blocs=False):
         return False
     _set("alliances", [list(p) for p in alliances()] + [sorted([a, b])])
     return True
@@ -212,7 +217,8 @@ def _side_allies(main: str, other: str, defender: bool, free_only=True):
     """Союзники стороны: (вступили, отказались, игроки). Свободные страны решают сами."""
     joined, refused, players = [], [], []
     occ, ann = occupied(), annexed()
-    for ally in sorted(allies_of(main) - {other}):
+    import blocs
+    for ally in sorted((allies_of(main, with_blocs=False) | blocs.war_allies(main)) - {other}):      # блок втягивает лидера и нескольких членов
         if ally in ann or world.at_war(ally) or ally in allies_of(other):     # занятые другой войной и союзники обеих сторон остаются в стороне
             continue
         if ally in occ:

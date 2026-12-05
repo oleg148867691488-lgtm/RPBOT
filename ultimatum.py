@@ -19,6 +19,7 @@ import re
 
 import aid
 import aiwars
+import blocs
 import database as db
 import geo
 import world
@@ -92,6 +93,10 @@ def _system(label: str, decision: str = None) -> str:
                        "под условия (только гуманитарная часть, ограниченные поставки, переговоры, дипломатическая поддержка); "
                        "«встречное предложение» — оружия не даст, предложит гуманитарную помощь; «отклонено»/«затягивание» — не помогает, "
                        "и объясни причину из расклада (вражда лагерей, союз с противником, страх, свои нужды), без грубости и без выдумок. " + _DATA)
+    if decision == "обращение в ООН":
+        return base + ("РЕШЕНИЕ СТРАНЫ УЖЕ ПРИНЯТО РАСЧЁТОМ ИГРЫ: «обращение в ООН». В поле decision верни ровно эти слова. Страна не уступает "
+                       "и не начинает войну: она обращается в Совет Безопасности ООН, просит осудить давление и вмешаться. Не придумывай "
+                       "результат голосования и вето, они ещё неизвестны. " + _DATA)
     if decision:
         return base + (f"РЕШЕНИЕ СТРАНЫ УЖЕ ПРИНЯТО РАСЧЁТОМ ИГРЫ: «{decision}». Не меняй его: в поле decision верни ровно его, "
                        "а заявление и последствия напиши строго в соответствии с ним и причинами из блока РАСКЛАД СИЛ "
@@ -273,7 +278,7 @@ async def _alliance_block(iso: str) -> str:
                 seen.add(r["id"])
                 rows.append(r)
     rows.sort(key=lambda x: -x["id"])
-    lines = [f"Союзники по реестру игры: {allies}."]
+    lines = [f"Союзники по реестру игры: {allies}.", blocs.describe_for(iso)]
     lines += [f"- {shorten(r['text'], 220)}" for r in rows[:6]]
     return "\n".join(lines)
 
@@ -287,6 +292,10 @@ def _render(iso: str, d: dict, label: str = "ультиматум") -> str:
         out += f"\n\n👑 <i>{esc(d['note'])}</i>"
     if d.get("vassal_note"):
         out += f"\n\n👑 <b>{esc(d['vassal_note'])}</b>"
+    if d.get("bloc_note"):
+        out += f"\n\n🛡 <b>{esc(d['bloc_note'])}</b>"
+    if d.get("un_note"):
+        out += f"\n\n🇺🇳 <i>{esc(d['un_note'])}</i>"
     meta = d.get("meta")
     if meta and meta.get("aid"):
         out += (f"\n\n<i>⚙️ Расчёт игры: {esc(meta['aid'])} помощь для {esc(meta['req'])}"
@@ -367,6 +376,7 @@ async def answer_ultimatum(update, context, raw: str):
     try:
         year = get_rp_datetime().get("year")
         decision, meta, power_txt, dem = None, None, "расчёт соотношения сил недоступен", None
+        bloc_plan, un_plan = None, None
         hard = label in HARD or (label == "обращение" and DEMAND_RE.search(ult))
         if label == AID_LABEL:
             decision, meta, power_txt = await _aid_round(iso, ult, row, user, year)
@@ -378,8 +388,11 @@ async def answer_ultimatum(update, context, raw: str):
                     ratio = p_dem / p_tgt
                     agg, agg_why = await _aggression(dem)
                     shield = await _shield(iso, dem, p_dem, year)
+                    b_shield, b_note, b_power = await blocs.shield(iso, dem, p_dem, _power)
+                    shield = max(shield, b_shield) if b_shield >= 0 else shield + b_shield     # b_shield < 0 — страна одна (изоляция)
                     proj, proj_why = geo.projection(dem, iso)              # расстояние и анклавы: давить издалека труднее
-                    decision, p = _roll(ratio * proj, agg, shield, world.at_war(iso))
+                    eff = ratio * proj * (p_tgt / (p_tgt + 0.8 * b_power))   # союзники по блоку добавляются к силе обороняющейся
+                    decision, p = _roll(eff, agg, shield, world.at_war(iso))
                     strong, weak = (_name(dem), _name(iso)) if ratio >= 1 else (_name(iso), _name(dem))
                     k = ratio if ratio >= 1 else 1 / ratio
                     power_txt = (f"По {basis_d} {strong} сильнее {weak} примерно в {k:.0f} раз. Достижимость: {proj_why} "
@@ -387,6 +400,20 @@ async def answer_ultimatum(update, context, raw: str):
                                  f"Защита союзников {_name(iso)}: {'есть' if shield else 'нет'}. "
                                  f"Страна{'' if not world.at_war(iso) else ' уже воюет и'} решила: «{decision}».")
                     meta = {"ratio": k, "strong": strong, "agg": agg, "p": p}
+                    if b_note:
+                        power_txt += f" Блоки и защита: {b_note}."
+                    old_dec = decision
+                    if ratio >= 2 and b_shield <= 0:                       # давит явно сильнейший, а защиты у страны нет
+                        cands = blocs.candidates(iso, dem)
+                        if cands and random.random() < 0.7:                # просит принять в блок, а пока тянет время
+                            bloc_plan = (cands[0], f"давление со стороны {_name(dem)}")
+                            decision = "затягивание"
+                            power_txt += (f" Страна не уступает сразу и подаёт заявку на вступление в блок «{blocs.all_blocs()[cands[0]]['name']}», "
+                                          "чтобы получить защиту (исход решит сам блок: не утверждай, что её уже приняли).")
+                        elif not cands and ratio >= 3 and blocs.un_active() and random.random() < 0.35:
+                            decision, un_plan = "обращение в ООН", dem     # защиты нет, но ООН ещё работает
+                            power_txt += " Страна не уступает и не воюет, а обращается в Совет Безопасности ООН (исход не называй)."
+                        power_txt = power_txt.replace(f"решила: «{old_dec}»", f"решила: «{decision}»")
         ctx = await build_context(iso, big=True)
         ten = world.tension().get(iso, 0.0)
         prev = await db.arun(db.get_recent_facts, [_name(iso).lower()], 3, True)
@@ -416,6 +443,11 @@ async def answer_ultimatum(update, context, raw: str):
                 ok_v, _t = await db.arun(aiwars.set_vassal, orig_iso, dv)
                 if ok_v:
                     d["vassal_note"] = f"{_name(orig_iso)} принимает требования и становится вассалом {_name(dv)}: внешней политики у неё больше нет."
+        if bloc_plan:                                     # подача заявки в блок (лидер-игрок решает кнопками, иначе — бот)
+            d["bloc_note"] = await blocs.apply(context.bot, orig_iso, bloc_plan[0], bloc_plan[1], threat=dem)
+        elif un_plan:                                     # обращение в ООН: мировая новость
+            await blocs.un_appeal(context.bot, orig_iso, un_plan)
+            d["un_note"] = "Страна обратилась в Совет Безопасности ООН: новость опубликована."
         saved = f"{MARK}{key}]|{orig_iso}|" + json.dumps(d, ensure_ascii=False)
         await db.arun(db.add_fact, _name(orig_iso).lower(), saved, user.id, user.username or "", None, True)
         await safe_reply(msg, _render(orig_iso, d, label))

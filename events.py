@@ -655,6 +655,11 @@ async def tick(bot):
     except Exception:
         log.exception("Тик войн ИИ-стран не удался")
     try:
+        import blocs
+        await blocs.tick(bot)                               # заявки в блоки: игрок не ответил за сутки — решает бот
+    except Exception:
+        log.exception("Тик заявок в блоки не удался")
+    try:
         import history
         await history.tick(bot)                             # очень крупные исторические события, если для них созрел мир
     except Exception:

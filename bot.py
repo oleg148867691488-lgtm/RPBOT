@@ -31,6 +31,7 @@ import access
 import agencyui
 import ownerpanel
 import anketa
+import blocs
 import warsim
 import players
 import history
@@ -129,6 +130,7 @@ async def post_init(app: Application):
         BotCommand("timeline", "Хроника страны/темы"),
         BotCommand("year", "Дата в РП"),
         BotCommand("myorg", "Создать организацию / вступить"),
+        BotCommand("bloc", "Военные блоки: НАТО и др., вступление"),
         BotCommand("card", "Карточка страны/организации (анкета)"),
         BotCommand("myid", "Мой ID"),
     ])
@@ -240,6 +242,7 @@ def main():
     app.add_handler(CommandHandler("wikitest", wikiphoto.wikitest_command))
     app.add_handler(CommandHandler("photos", wikiphoto.photos_command))
     app.add_handler(CommandHandler("warloss", warsim.warloss_command))
+    app.add_handler(CommandHandler("bloc", blocs.bloc_command))
     app.add_handler(CommandHandler("strict", gc.strict_command))
     app.add_handler(CommandHandler("aiwar", aiwars.aiwar_command))
     app.add_handler(CommandHandler("reach", aiwars.reach_command))
@@ -306,6 +309,7 @@ def main():
     app.add_handler(CallbackQueryHandler(ownerpanel.callback, pattern=r"^ow:"))
     app.add_handler(CallbackQueryHandler(players.callback, pattern=r"^pl:"))
     app.add_handler(CallbackQueryHandler(anketa.callback, pattern=r"^an:"))
+    app.add_handler(CallbackQueryHandler(blocs.callback, pattern=r"^bl:"))
     app.add_handler(CallbackQueryHandler(wars.war_callback, pattern=r"^war:"))
     app.add_handler(CallbackQueryHandler(cmd.menu_callback, pattern=r"^menu_"))
     app.add_error_handler(error_handler)
