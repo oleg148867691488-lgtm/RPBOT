@@ -337,6 +337,11 @@ async def verdict_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def save_move(update: Update, context: ContextTypes.DEFAULT_TYPE, wid: int, text: str):
     msg, user = update.effective_message, update.effective_user
+    import persons
+    blk = persons.block_text(user.id)
+    if blk:
+        await safe_reply(msg, blk)
+        return
     w = await db.arun(db.war_get, wid)
     if not w or ((w["a"], w["b"]) not in world.wars() and (w["b"], w["a"]) not in world.wars()):
         await safe_reply(msg, "❌ Эта война уже завершена или не найдена.")

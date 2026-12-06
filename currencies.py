@@ -182,6 +182,11 @@ def _num(s: str):
 async def newcurrency_command(update, context):
     """/newcurrency КОД Название [золото 500] [курс 12] [страна Франция] — создать валюту своей страны."""
     msg, user = update.effective_message, update.effective_user
+    import persons
+    blk = persons.block_text(user.id)
+    if blk:
+        await safe_reply(msg, blk)
+        return
     args = context.args or []
     if len(args) < 2:
         await safe_reply(msg, "🪙 <b>Новая валюта</b>\n"

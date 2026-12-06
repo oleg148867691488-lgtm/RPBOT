@@ -58,7 +58,10 @@ def load_orgs():
 def label(code: str) -> str:
     """Название для вывода: у организации — с пометкой."""
     name = ISO_RU.get(code, code)
-    return f"🏢 {name}" if is_org(code) else name
+    if is_org(code):
+        return f"🏢 {name}"
+    import persons
+    return f"👤 {name}" if persons.is_person(code) else name
 
 
 def check_name(raw: str):
@@ -106,6 +109,8 @@ def reset_orgs():
             ISO_RU.pop(c, None)
         wb._rebuild()
         db.set_setting("custom_countries", json.dumps(wb.custom_countries()))
+    import persons
+    persons.reset()                                         # персонажи тоже исчезают вместе со странами игроков
     db.set_setting("orgs", "{}")
     db.set_setting("player_names", "{}")
     db.set_setting("profiles", "{}")                        # анкеты и неразобранные заявки тоже

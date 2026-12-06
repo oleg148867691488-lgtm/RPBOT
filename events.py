@@ -207,7 +207,8 @@ async def play_countries() -> list:
             if iso not in isos:
                 isos.append(iso)
     import players
-    org = players.org_codes()
+    import persons
+    org = players.org_codes() | persons.codes()
     isos = [i for i in isos if i not in org]                 # организации игроков — не страны для случайных событий
     return isos if len(isos) >= 3 else DEFAULT_COUNTRIES
 
@@ -222,7 +223,8 @@ async def event_countries() -> list:
     pool = base + [c for c in EXTRA_COUNTRIES if c in ISO_RU and c not in base]
     pool += [c for c in _wb.custom_countries().values() if c not in pool]        # придуманные и вновь возникшие страны живут в мире наравне
     import players
-    org = players.org_codes()
+    import persons
+    org = players.org_codes() | persons.codes()
     return [c for c in pool if c not in gone and c not in org]
 
 

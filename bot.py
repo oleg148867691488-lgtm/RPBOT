@@ -33,6 +33,7 @@ import ownerpanel
 import anketa
 import blocs
 import warsim
+import persons
 import players
 import history
 import wikiphoto
@@ -104,6 +105,7 @@ async def post_init(app: Application):
 
     worldbank.load_custom(db.get_setting("custom_countries"))
     players.load_orgs()                                                  # точные названия организаций игроков
+    persons.load()                                                       # и имён персонажей
     import geo
     geo.load_dynamic(db.get_setting("geo_custom"))                       # новые государства после референдумов
     await app.bot.set_my_commands([
@@ -130,6 +132,11 @@ async def post_init(app: Application):
         BotCommand("timeline", "Хроника страны/темы"),
         BotCommand("year", "Дата в РП"),
         BotCommand("myorg", "Создать организацию / вступить"),
+        BotCommand("myperson", "Играть за человека-персонажа"),
+        BotCommand("do", "Действие персонажа (есть кнопки-идеи)"),
+        BotCommand("skills", "Навыки персонажа"),
+        BotCommand("learn", "Прокачать навык за деньги"),
+        BotCommand("me", "Карточка персонажа"),
         BotCommand("bloc", "Военные блоки: НАТО и др., вступление"),
         BotCommand("card", "Карточка страны/организации (анкета)"),
         BotCommand("myid", "Мой ID"),
@@ -265,6 +272,11 @@ def main():
     app.add_handler(CommandHandler("tension", gc.tension_command))
     app.add_handler(CommandHandler("mycountry", gc.mycountry_command))
     app.add_handler(CommandHandler("myorg", players.myorg_command))
+    app.add_handler(CommandHandler("myperson", persons.myperson_command))
+    app.add_handler(CommandHandler("me", persons.me_command))
+    app.add_handler(CommandHandler("do", persons.do_command))
+    app.add_handler(CommandHandler("skills", persons.skills_command))
+    app.add_handler(CommandHandler("learn", persons.learn_command))
     app.add_handler(CommandHandler("players", players.players_command))
     app.add_handler(CommandHandler("orgs", players.orgs_command))
     app.add_handler(CommandHandler("clearorg", players.clearorg_command))
@@ -311,6 +323,7 @@ def main():
     app.add_handler(CallbackQueryHandler(players.callback, pattern=r"^pl:"))
     app.add_handler(CallbackQueryHandler(anketa.callback, pattern=r"^an:"))
     app.add_handler(CallbackQueryHandler(blocs.callback, pattern=r"^bl:"))
+    app.add_handler(CallbackQueryHandler(persons.callback, pattern=r"^pd:"))
     app.add_handler(CallbackQueryHandler(wars.war_callback, pattern=r"^war:"))
     app.add_handler(CallbackQueryHandler(cmd.menu_callback, pattern=r"^menu_"))
     app.add_error_handler(error_handler)

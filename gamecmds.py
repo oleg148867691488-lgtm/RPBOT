@@ -14,6 +14,7 @@ import config as C
 import database as db
 import actions
 import opsai
+import persons
 import players
 import ops
 import spy
@@ -185,6 +186,10 @@ async def _start_order(update: Update, context: ContextTypes.DEFAULT_TYPE, mode:
 async def order_from_text(update: Update, context: ContextTypes.DEFAULT_TYPE, mode: str, text: str):
     """Описание операции получено (аргументом команды или следующим сообщением)."""
     msg, user = update.effective_message, update.effective_user
+    blk = persons.block_text(user.id)
+    if blk:
+        await safe_reply(msg, blk)
+        return
     if mode == "spy":
         await _spy_from_text(update, context, text)
         return
@@ -455,6 +460,10 @@ async def spy_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def _spy_from_text(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str):
     msg, user = update.effective_message, update.effective_user
+    blk = persons.block_text(user.id)
+    if blk:
+        await safe_reply(msg, blk)
+        return
     staff = is_staff(user.id)
     wait = _op_cd.hit((user.id, "spy"), C.SPY_COOLDOWN_STAFF if staff else C.SPY_COOLDOWN_PLAYER)
     if wait:

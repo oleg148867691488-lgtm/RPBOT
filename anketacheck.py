@@ -157,9 +157,66 @@ async def check(kind: str, fields: dict, plan: dict, entry: dict, year=None) -> 
         out["oks"].append("юз совпадает с автором")
     if kind == "org":
         _check_org(f, out)
+    elif kind == "person":
+        _check_person(f, out)
     else:
         await _check_country(f, plan, out, year)
     return out
+
+
+_STATELESS = re.compile(r"без гражданств|апатрид|нет", re.I)
+_POOR = re.compile(r"студент|школьник|безработн|рабочий|уборщик|официант|пенсионер", re.I)
+
+
+def _check_person(f: dict, out: dict):
+    from persons import HEADS
+    from worldbank import find_countries
+    age_raw = f.get("age", "")
+    age = parse_number(age_raw) if age_raw else None
+    if age_raw and age is None:
+        out["errors"].append(f"«Возраст» — не число: «{age_raw[:20]}»")
+    elif age is not None:
+        if age < 10 or age > 120:
+            out["errors"].append(f"возраст {age:.0f} — так не бывает")
+        elif age < 18 or age > 90:
+            out["warns"].append(f"возраст {age:.0f} — необычный, нужно подтверждение админа")
+        else:
+            out["oks"].append(f"возраст {age:.0f}: нормально")
+    cit = f.get("citizen", "")
+    if cit and not _STATELESS.search(cit):
+        found = find_countries(cit)
+        if found:
+            out["oks"].append(f"гражданство: {ISO_RU.get(found[0], found[0])}")
+        else:
+            out["warns"].append(f"не распознал страну в «Гражданство»: «{cit[:30]}»")
+    elif not cit:
+        out["warns"].append("не указано гражданство")
+    role = f.get("role", "")
+    if not role:
+        out["warns"].append("не указана профессия или должность")
+    elif HEADS.search(role):
+        out["warns"].append(f"должность «{role[:30]}» — глава государства: решает админ (место может быть занято игроком или ИИ-страной)")
+    cap_raw = f.get("capital", "")
+    cap = parse_number(cap_raw) if cap_raw else None
+    if cap_raw and cap is None and not _NONE.match(cap_raw):
+        out["errors"].append(f"«Капитал» — не число: «{cap_raw[:30]}»")
+    elif cap is not None:
+        if cap > 5e11:
+            out["errors"].append(f"капитал {fmt(cap)} $ — больше состояния любого человека на планете")
+        elif cap > 1e10:
+            out["warns"].append(f"капитал {fmt(cap)} $ — уровень богатейших людей мира, нужно подтверждение админа")
+        elif role and _POOR.search(role) and cap > 1e6:
+            out["warns"].append(f"капитал {fmt(cap)} $ не вяжется с профессией «{role[:25]}»")
+        else:
+            out["oks"].append(f"капитал {fmt(cap)} $: правдоподобно")
+        if cap_raw and not _has_unit(cap_raw) and cap < 1000:
+            out["warns"].append(f"капитал «{cap_raw[:20]}» без единиц — укажи (тыс/млн/млрд)")
+    bio = f.get("bio", "")
+    if len(bio) < 40:
+        out["warns"].append("биография слишком короткая (нужно хотя бы пара предложений)")
+    name = f.get("name", "")
+    if len(name.split()) < 2:
+        out["warns"].append("укажи имя и фамилию персонажа")
 
 
 def _check_org(f: dict, out: dict):

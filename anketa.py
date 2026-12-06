@@ -16,6 +16,7 @@ from telegram.ext import ContextTypes
 
 import anketacheck
 import database as db
+import persons
 import players
 import world
 import worldbank as wb
@@ -61,8 +62,20 @@ ORG_FIELDS = [
     ("enemies",   "Противники",          ("противник",)),
     ("yuz",       "Юз",                  ()),
 ]
+PERSON_FIELDS = [
+    ("name",    "Имя",                ("имя", "фио", "персонаж")),
+    ("age",     "Возраст",            ("возраст",)),
+    ("citizen", "Гражданство",        ("гражданств", "страна", "национальн")),
+    ("role",    "Профессия",          ("професс", "должност", "род занят", "занятие")),
+    ("bio",     "Биография",          ("биограф", "история", "о себе")),
+    ("capital", "Капитал",            ("капитал", "состояни", "ресурс", "деньги")),
+    ("ties",    "Связи и влияние",    ("связи", "влияни", "знаком")),
+    ("goals",   "Цели",               ("цел",)),
+    ("yuz",     "Юз",                 ()),
+]
 RECOMMENDED = {"country": ("president", "capital", "pop", "army"),
-               "org": ("leader", "hq", "type", "functions")}
+               "org": ("leader", "hq", "type", "functions"),
+               "person": ("age", "citizen", "role", "bio")}
 _LINE = re.compile(r"^\s*(?:\d{1,2}\s*[.)]\s*)?([^:：\n]{2,45}?)\s*[:：]\s*(.*)$")
 _YUZ = re.compile(r"\bюз", re.I)
 _EMPTY = {"", "-", "—", "–", "?", "…", "..."}
@@ -71,12 +84,13 @@ _EMPTY = {"", "-", "—", "–", "?", "…", "..."}
 _ORDER = {"country": ["name", "flag", "president", "pm", "capital", "gdp", "gdp_pc", "budget", "nukes",
                       "pop", "army", "reserve", "continent", "yuz"],
           "org": ["name", "flag", "leader", "hq", "type", "structure", "size", "functions", "methods",
-                  "budget", "enemies", "yuz"]}
+                  "budget", "enemies", "yuz"],
+          "person": ["name", "age", "citizen", "role", "bio", "capital", "ties", "goals", "yuz"]}
 
 
 def _fields(kind):
     """Поля в порядке анкеты (для вывода)."""
-    table = COUNTRY_FIELDS if kind == "country" else ORG_FIELDS
+    table = {"country": COUNTRY_FIELDS, "org": ORG_FIELDS, "person": PERSON_FIELDS}[kind]
     return sorted(table, key=lambda r: _ORDER[kind].index(r[0]))
 
 
@@ -103,17 +117,23 @@ def parse(text: str):
             elif cur and line.strip():
                 out[cur] = (out[cur] + " " + line.strip()).strip()        # продолжение значения на след. строках
         return out
-    c, o = run(COUNTRY_FIELDS), run(ORG_FIELDS)
+    c, o, pe = run(COUNTRY_FIELDS), run(ORG_FIELDS), run(PERSON_FIELDS)
     kind = None
-    for line in (text or "").splitlines():                    # вид берём по подписи пункта «Название …»
+    for line in (text or "").splitlines():                    # вид берём по подписи первого пункта с названием/именем
         m = _LINE.match(line)
-        if m and "назван" in m.group(1).lower():
-            lab = m.group(1).lower()
+        if not m:
+            continue
+        lab = m.group(1).lower()
+        if "назван" in lab:
             kind = "org" if "организац" in lab else "country" if "государств" in lab else None
             break
+        if "персонаж" in lab or lab.strip(" .0123456789)") in ("имя", "фио") or "имя персонажа" in lab:
+            kind = "person"
+            break
     if kind is None:
-        kind = "country" if len(c) >= len(o) else "org"
-    fields = c if kind == "country" else o
+        best = max((len(c), "country"), (len(o), "org"), (len(pe), "person"))
+        kind = best[1]
+    fields = {"country": c, "org": o, "person": pe}[kind]
     fields = {k: re.sub(r"\s+", " ", v).strip()[:FIELD_MAX] for k, v in fields.items()}
     if "name" not in fields or len(fields) < 4:
         return None, {}
@@ -180,6 +200,17 @@ def plan(kind: str, fields: dict):
     """Что сделаем при одобрении: dict(code|None, label, how, warn[], error|None, can_new)."""
     name = fields.get("name", "").strip()
     out = {"code": None, "label": name, "how": "", "warn": [], "error": None, "can_new": False}
+    if kind == "person":
+        clean, err = persons.check_name(name, None)
+        known = {p["name"].lower(): c for c, p in persons.persons().items()}
+        if err and clean is None and name.lower() in known:       # имя занято другим персонажем — заявка от владельца пройдёт при одобрении
+            out.update(code=known[name.lower()], label=name, how="обновит существующего персонажа")
+            out["warn"].append("персонаж с таким именем уже есть: если это не тот же игрок, одобрение будет отклонено")
+        elif err:
+            out["error"] = err
+        else:
+            out.update(label=clean, how="будет создан персонаж")
+        return out
     if kind == "org":
         clean, err = players.check_name(name)
         if err:
@@ -222,7 +253,7 @@ def _owner_of(code: str, except_uid: int):
 
 def _summary(entry: dict, pl: dict, chk: dict = None) -> str:
     kind, f = entry["kind"], entry["fields"]
-    head = "🏛 АНКЕТА · государство" if kind == "country" else "🏢 АНКЕТА · организация"
+    head = {"country": "🏛 АНКЕТА · государство", "org": "🏢 АНКЕТА · организация", "person": "👤 АНКЕТА · персонаж"}[kind]
     lines = [f"📝 <b>{head}</b>",
              f"👤 Игрок: <b>{esc(entry['nick'])}</b> (<code>{entry['uid']}</code>)",
              f"➡️ {esc(pl['how'].capitalize())}: <b>{esc(pl['label'])}</b>", ""]
@@ -303,6 +334,14 @@ def _apply(entry: dict, as_new: bool):
         if err:
             return None, None, err
         label = ISO_RU.get(code, pl["label"])
+    elif kind == "person":
+        found = find_countries(f.get("citizen", ""))
+        cap = anketacheck.parse_number(f.get("capital")) if f.get("capital") else None
+        code, err = persons.register(pl["label"], f.get("role", ""), found[0] if found else "", entry["uid"], capital=cap,
+                                     bio=f.get("bio", ""), extra={"goals": f.get("goals", ""), "ties": f.get("ties", ""), "age": f.get("age", "")})
+        if err:
+            return None, None, err
+        label = ISO_RU.get(code, pl["label"])
     elif as_new or not pl["code"]:
         code = wb.register_country(f["name"].strip())
         db.set_setting("custom_countries", json.dumps(wb.custom_countries()))
@@ -370,7 +409,7 @@ def render_card(code: str):
     prof = world._load("profiles", {}).get(code)
     if not prof:
         return None
-    lines = [f"🗂 <b>{esc(ISO_RU.get(code, code))}</b> · {'государство' if prof['kind'] == 'country' else 'организация'}", ""]
+    lines = [f"🗂 <b>{esc(ISO_RU.get(code, code))}</b> · { {'country': 'государство', 'org': 'организация', 'person': 'персонаж'}[prof['kind']] }", ""]
     for key, label, _ in _fields(prof["kind"]):
         v = prof["f"].get(key)
         if v and key not in ("name", "yuz") and _filled(v):

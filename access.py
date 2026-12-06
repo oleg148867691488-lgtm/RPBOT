@@ -34,7 +34,7 @@ BLOCK_STEPS = (600, 3600, 86400)             # паузы при повторн�
 TTL_OK, TTL_BAD = 180, 45                     # как долго помним результат проверки членства (плохой — меньше, чтобы после размута быстро пустило)
 _cache, _hits, _block, _strikes, _told = {}, defaultdict(lambda: deque(maxlen=30)), {}, defaultdict(int), {}
 _ocache = {}                                   # чат → (когда проверили, есть ли в нём разработчик)
-FREE_CMDS = {"start", "help", "menu", "mycountry", "myorg"}               # команды, доступные без выбранной страны
+FREE_CMDS = {"start", "help", "menu", "mycountry", "myorg", "myperson"}               # команды, доступные без выбранной страны
 FREE_CALLBACKS = ("ui:home", "ui:hp", "ow:")
 
 
@@ -176,7 +176,7 @@ async def gate(update: Update, context: ContextTypes.DEFAULT_TYPE):
         raise ApplicationHandlerStop
     text = _text_of(update)
     cb = (update.callback_query.data or "") if update.callback_query else ""
-    no_country = (f"🏳️ Сначала выбери страну: <code>/mycountry Россия</code> или организацию: <code>/myorg Название</code>. "
+    no_country = (f"🏳️ Сначала выбери страну: <code>/mycountry Россия</code> или организацию: <code>/myorg Название</code> или человека: <code>/myperson Имя, профессия, страна</code>. "
                   f"Без этого бот не работает.\n"
                   f"<i>Разработчик: {esc(_dev())}</i>")
     if chat.type != "private":                          # в группах страна нужна для постов #тег и команд бота

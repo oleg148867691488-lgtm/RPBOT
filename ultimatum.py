@@ -22,6 +22,7 @@ import aiwars
 import blocs
 import database as db
 import geo
+import persons
 import world
 from auth import is_staff
 from events import build_context
@@ -382,6 +383,9 @@ async def answer_ultimatum(update, context, raw: str):
             decision, meta, power_txt = await _aid_round(iso, ult, row, user, year)
         elif hard:
             dem = _demander(iso, ult, row, user.id)
+            if dem and persons.is_person(dem):
+                power_txt = persons.sender_line(dem)              # частное лицо: армии нет, расчёт сил не нужен
+                dem = None
             if dem:
                 (p_dem, basis_d), (p_tgt, _b) = await asyncio.gather(_power(dem, year), _power(iso, year))
                 if p_dem and p_tgt:
