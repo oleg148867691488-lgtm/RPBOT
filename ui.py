@@ -43,7 +43,9 @@ METRICS = {
     "g": ("NY.GDP.MKTP.CD", "usd", "ВВП", "ВВП", "💰"),
     "p": ("NY.GDP.PCAP.CD", "usd_pc", "ВВП на душу населения", "На душу", "👤"),
     "n": ("SP.POP.TOTL", "people", "Население", "Население", "👥"),
-    "a": ("MS.MIL.XPND.CD", "usd", "Военные расходы", "Армия", "🪖"),
+    "a": ("MS.MIL.TOTL.P1", "people", "Численность армии", "Армия", "🪖"),
+    "e": ("MS.MIL.XPND.CD", "usd", "Военные расходы", "Расходы", "💵"),
+    "l": ("RP.LOSSES", "people", "Потери в войнах", "Потери", "⚔️"),
 }
 
 
@@ -122,15 +124,19 @@ async def home_screen(user):
 
 async def top_screen(m: str, n: int, y: int):
     code, kind, label, short, emoji = METRICS[m]
-    rows, used = await fetch_top(code, y, n)
-    lines = [hdr("🏆", f"Топ-{n}: {label}", f"{used} год" + (f" (за {y} данных нет)" if used != y else "")), ""]
+    import ranking
+    rows, used = await ranking.build_top(code, y, n)
+    lines = [hdr("🏆", f"Топ-{n}: {label}", f"{used} год" + (f" (за {y} данных нет)" if used != y and code != ranking.LOSSES else "")), ""]
     if rows:
         mx = rows[0]["value"] or 1
         medals = ["🥇", "🥈", "🥉"]
         for i, r in enumerate(rows):
             medal = medals[i] if i < 3 else f"<b>{i + 1}.</b>"
-            lines.append(f"{medal} {esc(r['country']['value'])}")
+            lines.append(f"{medal} {esc(r['name'])}{ranking.MARK[r['src']]}")
             lines.append(f"      <code>{bar(r['value'] / mx, 8)}</code> {format_value(r['value'], kind)}")
+        lines += ["", f"<i>{ranking.legend(rows)}</i>"]
+    elif code == ranking.LOSSES:
+        lines.append("📭 Пока нет вердиктов войн с потерями.")
     else:
         lines.append("❌ Данные недоступны (World Bank не ответил или нет данных). Попробуй другой год.")
 
@@ -142,7 +148,7 @@ async def top_screen(m: str, n: int, y: int):
                 B(f"‹ {max(1960, y - 1)}", callback_data=f"ui:top:{m}:{n}:{max(1960, y - 1)}"),
                 B(f"{min(cur, y + 1)} ›", callback_data=f"ui:top:{m}:{n}:{min(cur, y + 1)}"),
                 B(f"{min(cur, y + 5)} ⏩", callback_data=f"ui:top:{m}:{n}:{min(cur, y + 5)}")]
-    return "\n".join(lines), kb(metric_row[:2], metric_row[2:], count_row, year_row, HOME)
+    return "\n".join(lines), kb(metric_row[:3], metric_row[3:], count_row, year_row, HOME)
 
 
 async def countries_screen(page: int):

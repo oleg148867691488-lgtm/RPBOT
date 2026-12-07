@@ -686,6 +686,11 @@ async def run_verdict(bot, user, wid: int):
             t0 = dict(t)
             world.bump(t, a, dt("A"))
             world.bump(t, b, dt("B"))
+            try:
+                import ranking
+                await db.arun(ranking.record_losses, {a: loss["A"], b: loss["B"]})     # потери идут в топ «по потерям» и в население
+            except Exception:
+                log.exception("Потери вердикта не записаны для топа")
             await db.arun(_persist, wid, front, forces, new_summary, turn, done_ids, a, na, rp.get("year"),
                           f"{head}\n{body}\n{info}", shorten(f"{head}. {body} {info}", 600), t,
                           world.effects_json(t0, t, {}, {}), control, json.dumps(fnum_after))

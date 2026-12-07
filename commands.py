@@ -30,6 +30,7 @@ from llm import ask, search_web
 from rptime import get_rp_datetime, set_rp_year
 from textutils import Cooldown, esc, md_to_html, match_tags, shorten, split_text, tag_matches
 from tg import edit_html, reply_llm, safe_reply, send_typing, thread_id_of
+import ranking
 from worldbank import COUNTRIES, format_value, fetch_top, get_economic_context
 
 log = logging.getLogger(__name__)
@@ -131,7 +132,7 @@ def text_help(bot_username: str = "") -> str:
         "🔹 <b>Страны</b>\n"
         "<code>/info Россия</code> — сводка: база → World Bank → интернет.\n"
         "<code>/top 10 ввп</code>, <code>/top 5 население 2010</code>, "
-        "<code>/top ввп на душу</code>, <code>/top 10 армия</code>.\n\n"
+        "<code>/top ввп на душу</code>, <code>/top 10 армия</code>, <code>/top потери</code>. Данные Всемирного банка дополняют анкеты игроков (📝) и вердикты войн (⚔️): текущая численность армий, потери, население минус погибшие.\n\n"
         "🔹 <b>Сравнение и хроника</b>\n"
         "<code>/vs Россия США [год]</code> — таблица экономики и армии рядом.\n"
         "<code>/timeline Россия</code> — хронология фактов и вердиктов по годам.\n\n"
@@ -623,7 +624,9 @@ async def info_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 TOP_METRICS = [
     (("на душу",), "NY.GDP.PCAP.CD", "usd_pc", "ВВП на душу населения"),
     (("населен", "population"), "SP.POP.TOTL", "people", "населению"),
-    (("арми", "военн", "оборон"), "MS.MIL.XPND.CD", "usd", "военным расходам"),
+    (("потер", "жертв", "убит"), "RP.LOSSES", "people", "потерям в войнах"),
+    (("расход", "бюджет", "оборон"), "MS.MIL.XPND.CD", "usd", "военным расходам"),
+    (("арми", "военн", "вооружён", "вооружен"), "MS.MIL.TOTL.P1", "people", "численности армии"),
     (("ввп", "экономик", "gdp"), "NY.GDP.MKTP.CD", "usd", "ВВП"),
 ]
 _TOP_STOP = {"стран", "страны", "по", "топ", "в", "года", "год", "г", "за"}
@@ -660,13 +663,13 @@ async def top_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lines = []
     rows, used_year = [], year
     if code:
-        rows, used_year = await fetch_top(code, year, count)
+        rows, used_year = await ranking.build_top(code, year, count)
     if rows:
         note = f" — данных за {year} нет" if used_year != year else ""
         lines.append(f"📊 <b>ТОП-{len(rows)} СТРАН ПО {esc(label.upper())}</b> ({used_year} год{note})\n")
-        lines.append("🌍 <b>World Bank:</b>")
+        lines.append(f"<b>Источники:</b> {ranking.legend(rows)}")
         for i, r in enumerate(rows, 1):
-            lines.append(f"{i}. {esc(r['country']['value'])} — {format_value(r['value'], kind)}")
+            lines.append(f"{i}. {esc(r['name'])} — {format_value(r['value'], kind)}{ranking.MARK[r['src']]}")
     else:
         prompt = (
             f"Составь топ-{count} стран по показателю «{label}» на {year} год. "

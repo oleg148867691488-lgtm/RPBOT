@@ -112,7 +112,8 @@ async def _groq_post(headers: dict, payload: dict):
         return resp
 
 
-_gemini_dead: dict = {}   # модель -> до какого времени пропускаем (после 404)
+_gemini_dead: dict = {}
+_key_cool: dict = {}       # ключ -> до какого времени не трогаем (лимит или перегрузка)   # модель -> до какого времени пропускаем (после 404)
 
 
 def _retry_wait(resp, attempt: int) -> float:
@@ -156,6 +157,7 @@ async def call_gemini(messages: list, temperature: float = 0.3, key: str = None,
             resp = await get_client().post(C.GEMINI_URL.format(model=model), params={"key": key}, json=payload, **extra)
         except httpx.TimeoutException:
             log.warning("Gemini (%s): нет ответа за %s с — не повторяю, чтобы не ждать вдвое дольше", model, timeout or 90)
+            _key_cool[key] = time.time() + 30
             return None
         except httpx.HTTPError as e:
             log.warning("Gemini (%s) сетевая ошибка: %s", model, type(e).__name__)
@@ -174,6 +176,8 @@ async def call_gemini(messages: list, temperature: float = 0.3, key: str = None,
             _gemini_dead[model] = time.time() + 1800
             log.error("Gemini: модель %s недоступна. Задай актуальную в GEMINI_MODEL / GEMINI_WAR_MODEL.", model)
             return None
+        if resp.status_code in (429, 500, 502, 503, 504) and attempt == attempts:
+            _key_cool[key] = time.time() + 60
         if resp.status_code in (429, 500, 502, 503, 504) and attempt < attempts:
             wait = _retry_wait(resp, attempt)
             log.info("Gemini (%s) %s (перегрузка), попытка %d/%d, жду %.0f с", model, resp.status_code, attempt, attempts, wait)
@@ -188,11 +192,16 @@ async def ask(role: str, messages: list, temperature: float = 0.3):
     """Groq (цепочка) -> Gemini. Возвращает текст или None.
     role='war' — вердикты по войнам: сначала отдельный Gemini (GEMINI_WAR_KEY, Gemini 4 Hydrogen), при сбое — обычная цепочка 'verdict'."""
     if role == "war":
-        if C.GEMINI_WAR_KEY:
-            result = await call_gemini(messages, temperature, key=C.GEMINI_WAR_KEY, model=C.GEMINI_WAR_MODEL,
-                                       thinking=C.GEMINI_WAR_THINKING, timeout=C.GEMINI_WAR_TIMEOUT, attempts=3)
+        keys = list(C.GEMINI_WAR_KEYS)
+        now = time.time()
+        keys.sort(key=lambda k: _key_cool.get(k, 0) > now)        # ключи, которые только что упёрлись в лимит, идут в конец
+        for i, key in enumerate(keys, 1):
+            result = await call_gemini(messages, temperature, key=key, model=C.GEMINI_WAR_MODEL,
+                                       thinking=C.GEMINI_WAR_THINKING, timeout=C.GEMINI_WAR_TIMEOUT, attempts=3 if len(keys) == 1 else 2)
             if result:
                 return result
+            log.warning("Gemini для войн: ключ %d из %d не ответил%s", i, len(keys), ", беру резервный" if i < len(keys) else "")
+        if keys:
             log.warning("Gemini для войн не ответил, перехожу на обычную цепочку")
         role = "verdict"
     result = await call_groq(role, messages, temperature)
