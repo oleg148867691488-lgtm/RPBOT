@@ -6,6 +6,7 @@ WORLD.PY — состояние игрового мира: биржа, напр�
 
 import asyncio
 import json
+import logging
 import math
 import random
 
@@ -13,6 +14,7 @@ import config as C
 import database as db
 from textutils import shorten
 
+log = logging.getLogger(__name__)
 state_lock = asyncio.Lock()   # общий замок на изменение состояния мира (события, операции, тики)
 
 # ключ: (название, старт, волатильность за тик, число знаков)
@@ -45,27 +47,78 @@ ASSETS = {
     "corn": ("🌽 Кукуруза", 180.0, 0.012, 0),
     "sugar": ("🍬 Сахар", 0.20, 0.013, 3),
     "coffee": ("☕️ Кофе", 2.0, 0.014, 2),
+    # валютные пары
+    "gbpusd": ("💷 GBP/USD", 1.60, 0.004, 3),
+    "usdjpy": ("💴 USD/JPY", 100.0, 0.004, 2),
+    "usdchf": ("🇨🇭 USD/CHF", 1.00, 0.004, 3),
+    "usdtry": ("🇹🇷 USD/TRY", 1.50, 0.012, 3),
+    "usdinr": ("🇮🇳 USD/INR", 45.0, 0.005, 2),
+    "usdbrl": ("🇧🇷 USD/BRL", 2.00, 0.008, 3),
+    "usdkrw": ("🇰🇷 USD/KRW", 1100.0, 0.005, 1),
+    "usdmxn": ("🇲🇽 USD/MXN", 12.0, 0.008, 2),
+    "usdzar": ("🇿🇦 USD/ZAR", 7.0, 0.010, 3),
+    "usdcad": ("🇨🇦 USD/CAD", 1.00, 0.004, 3),
+    "usdaud": ("🇦🇺 USD/AUD", 1.00, 0.005, 3),
+    "usdsek": ("🇸🇪 USD/SEK", 7.0, 0.006, 3),
+    "usdnok": ("🇳🇴 USD/NOK", 6.0, 0.006, 3),
+    "usdpln": ("🇵🇱 USD/PLN", 3.0, 0.006, 3),
+    "usduah": ("🇺🇦 USD/UAH", 5.0, 0.010, 3),
+    "usdkzt": ("🇰🇿 USD/KZT", 150.0, 0.006, 1),
+    # дополнительные металлы и руды
+    "lead": ("🔋 Свинец", 2000.0, 0.011, 0),
+    "cobalt": ("🔵 Кобальт", 35000.0, 0.020, 0),
+    "manganese": ("🧱 Марганец", 180.0, 0.012, 1),
+    "titanium": ("⚙️ Титан", 6000.0, 0.018, 0),
+    "diamonds": ("💎 Алмазы", 100.0, 0.018, 1),
+    # энергия
+    "uranium": ("☢️ Уран", 50.0, 0.015, 1),
+    # агро
+    "barley": ("🌾 Ячмень", 200.0, 0.012, 0),
+    "cotton": ("☁️ Хлопок", 1.5, 0.013, 2),
+    "cocoa": ("🍫 Какао", 3.0, 0.016, 2),
+    "tea": ("🍵 Чай", 2.5, 0.014, 2),
+    "fish": ("🐟 Рыба", 1.0, 0.013, 2),
+    # сырьё и материалы
+    "bauxite": ("🟤 Бокситы", 350.0, 0.010, 1),
+    "phosphate": ("🧪 Фосфаты", 100.0, 0.010, 1),
+    "potash": ("🧂 Поташ", 300.0, 0.010, 0),
+    "timber": ("🌲 Древесина", 200.0, 0.011, 1),
+    "rubber": ("🌳 Каучук", 1.5, 0.013, 2),
 }
 # разделы биржи
 MARKET_CATS = {
-    "main": ("📈 Главное", ["gold", "silver", "usdrub", "eurusd", "usdcny", "crypto", "stocks", "oil", "platinum"]),
-    "metals": ("⛏ Металлы и руды", ["iron", "steel", "copper", "aluminum", "nickel", "zinc", "tin", "lithium", "rare"]),
-    "energy": ("⚡ Энергия", ["oil", "gas", "coal"]),
-    "agro": ("🌾 Агро", ["wheat", "rice", "corn", "sugar", "coffee"]),
+    "main": ("📈 Главное", ["gold", "silver", "crypto", "stocks", "oil", "platinum"]),
+    "fx": ("💱 Валюты", ["usdrub", "eurusd", "usdcny", "gbpusd", "usdjpy", "usdchf", "usdtry", "usdinr",
+                        "usdbrl", "usdkrw", "usdmxn", "usdzar", "usdcad", "usdaud", "usdsek", "usdnok",
+                        "usdpln", "usduah", "usdkzt"]),
+    "metals": ("⛏ Металлы и руды", ["iron", "steel", "copper", "aluminum", "nickel", "zinc", "tin", "lithium",
+                                      "rare", "lead", "cobalt", "manganese", "titanium", "diamonds"]),
+    "energy": ("⚡ Энергия", ["oil", "gas", "coal", "uranium"]),
+    "agro": ("🌾 Агро", ["wheat", "rice", "corn", "sugar", "coffee", "barley", "cotton", "cocoa", "tea", "fish"]),
+    "materials": ("🧱 Сырьё", ["bauxite", "phosphate", "potash", "timber", "rubber"]),
 }
 # цены тянутся друг за другом: шок источника переходит на связанные активы (доля шока)
 LINKS = {
     "oil": {"gas": 0.6, "coal": 0.3},
     "gas": {"coal": 0.3},
-    "stocks": {"copper": 0.4, "iron": 0.4, "steel": 0.4, "aluminum": 0.3, "nickel": 0.3, "zinc": 0.3, "tin": 0.3, "lithium": 0.3},
-    "gold": {"platinum": 0.5, "silver": 0.4},
-    "wheat": {"corn": 0.5, "rice": 0.3},
-    "iron": {"steel": 0.7},
+    "stocks": {"copper": 0.4, "iron": 0.4, "steel": 0.4, "aluminum": 0.3, "nickel": 0.3, "zinc": 0.3, "tin": 0.3,
+               "lithium": 0.3, "cobalt": 0.2, "titanium": 0.2},
+    "gold": {"platinum": 0.5, "silver": 0.4, "diamonds": 0.2},
+    "wheat": {"corn": 0.5, "rice": 0.3, "barley": 0.3},
+    "iron": {"steel": 0.7, "manganese": 0.3},
+    "copper": {"bauxite": 0.2, "lead": 0.2},
 }
 # с какого года актив существует (в 1918-м не бывает биткоина и EUR/USD)
 ASSET_FROM = {"oil": 1870, "gold": 0, "silver": 0, "stocks": 1896, "usdrub": 1992, "eurusd": 1999,
-              "usdcny": 1994, "crypto": 2009, "aluminum": 1890, "nickel": 1890, "platinum": 1900, "steel": 1870,
-              "lithium": 1990, "rare": 1985, "gas": 1900, "sugar": 0, "coffee": 0}
+              "usdcny": 1994, "gbpusd": 1971, "usdjpy": 1971, "usdchf": 1971, "usdtry": 1980, "usdinr": 1975,
+              "usdbrl": 1994, "usdkrw": 1962, "usdmxn": 1993, "usdzar": 1961, "usdcad": 1971, "usdaud": 1983,
+              "usdsek": 1971, "usdnok": 1971, "usdpln": 1995, "usduah": 1996, "usdkzt": 1993,
+              "crypto": 2009, "aluminum": 1890, "nickel": 1890, "platinum": 1900, "steel": 1870,
+              "lithium": 1990, "rare": 1985, "gas": 1900, "sugar": 0, "coffee": 0,
+              "iron": 1870, "copper": 1900, "zinc": 1900, "tin": 1900, "wheat": 0, "rice": 0, "corn": 0,
+              "coal": 1870, "uranium": 1945, "lead": 1900, "cobalt": 1920, "manganese": 1900, "titanium": 1948,
+              "diamonds": 1950, "bauxite": 1900, "phosphate": 1900, "potash": 1900, "timber": 0, "rubber": 1900,
+              "barley": 0, "cotton": 0, "cocoa": 0, "tea": 0, "fish": 0}
 
 
 def current_year() -> int:
@@ -76,7 +129,11 @@ def current_year() -> int:
 def asset_active(key: str, year: int = None) -> bool:
     return ASSET_FROM.get(key, 0) <= (year or current_year())
 CURRENCY_OF = {"RUS": "usdrub", "CHN": "usdcny", "DEU": "eurusd", "FRA": "eurusd",
-               "ITA": "eurusd", "ESP": "eurusd", "NLD": "eurusd", "FIN": "eurusd", "GRC": "eurusd"}
+               "ITA": "eurusd", "ESP": "eurusd", "NLD": "eurusd", "FIN": "eurusd", "GRC": "eurusd",
+               "GBR": "gbpusd", "JPN": "usdjpy", "CHE": "usdchf", "TUR": "usdtry", "IND": "usdinr",
+               "BRA": "usdbrl", "KOR": "usdkrw", "MEX": "usdmxn", "ZAF": "usdzar", "CAN": "usdcad",
+               "AUS": "usdaud", "SWE": "usdsek", "NOR": "usdnok", "POL": "usdpln", "UKR": "usduah",
+               "KAZ": "usdkzt"}
 SPARK = "▁▂▃▄▅▆▇█"
 
 
@@ -284,12 +341,14 @@ def end_war(a: str, b: str) -> bool:
 
 # ---------------- эффекты события и откат ----------------
 
-def effects_json(t0: dict, t1: dict, scaled: dict, cs_changes: dict) -> str:
+def effects_json(t0: dict, t1: dict, scaled: dict, cs_changes: dict, currency: str = "") -> str:
     """Что событие изменило в мире — чтобы его можно было откатить."""
     dt = {k: round(t1.get(k, 0) - t0.get(k, 0), 2) for k in set(t0) | set(t1) if abs(t1.get(k, 0) - t0.get(k, 0)) > 0.01}
-    return json.dumps({"tension": dt, "market": {a: round(v, 4) for a, v in scaled.items()},
-                       "cstate": {i: {k: v for k, v in d.items() if v} for i, d in cs_changes.items()}},
-                      ensure_ascii=False)
+    data = {"tension": dt, "market": {a: round(v, 4) for a, v in scaled.items()},
+            "cstate": {i: {k: v for k, v in d.items() if v} for i, d in cs_changes.items()}}
+    if currency:
+        data["currency"] = currency
+    return json.dumps(data, ensure_ascii=False)
 
 
 def _rollback_db(row, fact_tag, fact_text, t, m, cs_all):
@@ -332,9 +391,17 @@ async def rollback_event(event_id: int) -> str:
                     st[k] = round(max(lo, min(hi, st[k] - v)), 2)
             cs_all[iso] = st
         await db.arun(_rollback_db, row, fact_tag, shorten(f"{head}. {body}", 600), t, m, cs_all)
+    cur_note = ""
+    if isinstance(eff.get("currency"), str) and eff["currency"]:
+        try:
+            import currencies
+            if await db.arun(currencies.delete_auto, eff["currency"]):
+                cur_note = "; авто-валюта удалена с биржи"
+        except Exception:
+            log.exception("Не удалось откатить авто-валюту")
     extra = ("отменены напряжённость, биржа и защита" if eff else
              "последствия не отменены — для старых новостей они не сохранялись")
-    return f"✅ Новость откачена: удалена из ленты и мировых фактов; {extra}."
+    return f"✅ Новость откачена: удалена из ленты и мировых фактов; {extra}{cur_note}."
 
 
 def _rollback_post_db(author_id, text, act, cs_all):
@@ -370,14 +437,23 @@ async def rollback_post(fact_id: int) -> str:
                     st[k] = round(max(lo, min(hi, st[k] - v)), 2)
             cs_all[act["country"]] = st
         n = await db.arun(_rollback_post_db, author, text, act, cs_all)
+    cur_note = ""
+    try:
+        import currencies
+        removed = await db.arun(currencies.delete_auto_for_source, author, text)
+        if removed:
+            cur_note = f"; авто-валют удалено: {removed}"
+    except Exception:
+        log.exception("Не удалось откатить авто-валюту из поста")
     extra = "защита страны возвращена" if cs_all is not None else "на защиту страны пост не влиял"
-    return f"✅ Пост откачен: удалён из базы фактов (записей: {n}); {extra}."
+    return f"✅ Пост откачен: удалён из базы фактов (записей: {n}); {extra}{cur_note}."
 
 
 def reset_players_and_wars():
     """Очистка всей памяти: страны игроков и войны (вместе с союзами, вассалами и аннексиями) сбрасываются вместе с фактами."""
     for key, empty in (("mycountry", "{}"), ("wars", "[]"), ("war_allies", "{}"), ("aiwar_state", "{}"), ("aiwar_req", "{}"),
-                       ("alliances", "[]"), ("vassals", "{}"), ("annexed", "{}"), ("war_losses", "{}")):
+                       ("alliances", "[]"), ("vassals", "{}"), ("annexed", "{}"), ("war_losses", "{}"),
+                       ("society", "{}"), ("army_march", "{}")):
         db.set_setting(key, empty)
     db.execute("DELETE FROM war_moves")
     db.execute("DELETE FROM war_state")
@@ -407,6 +483,16 @@ def add_treasury(iso: str, delta: float):
     if iso in d:
         d[iso]["cur"] = max(0.0, d[iso]["cur"] + delta)
         db.set_setting("treasury", json.dumps(d))
+
+
+def spend_treasury(iso: str, amount: float):
+    """Списать из казны, если хватает. Возвращает новый бюджет или None (вызывать через db.arun)."""
+    d = _load("treasury", {})
+    if iso not in d or d[iso]["cur"] + 1e-6 < amount:
+        return None
+    d[iso]["cur"] = max(0.0, d[iso]["cur"] - float(amount))
+    db.set_setting("treasury", json.dumps(d))
+    return d[iso]
 
 
 def leverage(user_id: int, iso: str) -> int:

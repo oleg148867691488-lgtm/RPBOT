@@ -221,7 +221,26 @@ async def save_fact_from_message(update: Update, context: ContextTypes.DEFAULT_T
     if added and not nrp:
         from actions import analyze_fact           # ИИ-ГМ сам считает влияние новости на защиту страны
         spawn(analyze_fact(msg, tags, fact_text, user))
+        try:
+            import projects
+            await projects.auto_reply(msg, tags, fact_text)
+        except Exception:
+            log.exception("Не удалось разобрать проект из факта")
+        try:
+            import society
+            await society.auto_observe(tags, fact_text)
+        except Exception:
+            log.exception("Не удалось обновить законы/мобилизацию")
+        try:
+            import currencies
+            rec = await currencies.auto_observe(tags, fact_text, user.id)
+            if rec:
+                await safe_reply(msg, f"🪙 По новости введена новая валюта: <b>{esc(rec.get('code') or '')}</b> — "
+                                      f"{esc(rec.get('name') or '')}. Смотри <code>/currency</code>; откат поста уберёт её.")
+        except Exception:
+            log.exception("Не удалось добавить валюту из новости")
     if nrp:
+        await db.arun(db.inc_nrp, user.id)
         warning = f"🚨 <b>NRP:</b> {esc(nrp)}" + ("\n<i>Пост не принят: для этого игрока усиленная проверка.</i>" if strict else "")
         if C.RP_OWNER_USERNAME:
             warning += f"\n\n⚠️ @{esc(C.RP_OWNER_USERNAME)}, проверь."
@@ -567,6 +586,8 @@ async def verdict_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         is_nrp = "🚨 NRP" in verdict[:80]
+        if is_nrp:
+            await db.arun(db.inc_nrp, user.id)
         if is_nrp and C.RP_OWNER_USERNAME:
             verdict += f"\n\n⚠️ @{C.RP_OWNER_USERNAME}, проверь на NRP."
 
@@ -632,6 +653,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data.pop("pending_news_idea", None)
         from gamecmds import newsidea_from_text
         await newsidea_from_text(update, context, text)
+        return
+
+    pd = context.user_data.get("peace_demand")                # (offer_id, время): требования к миру
+    if pd and time.time() - pd[1] < 600 and not text.startswith("#"):
+        context.user_data.pop("peace_demand", None)
+        from peace import submit_demand
+        await submit_demand(update, context, pd[0], text)
         return
 
     pm = context.user_data.get("pending_move")                # (война, чат, время): следующее сообщение — ход в войне

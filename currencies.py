@@ -22,8 +22,31 @@ from worldbank import ISO_RU, find_countries
 
 KEY = "custom_currencies"
 CODE_RE = re.compile(r"^[A-ZА-ЯЁ]{3,4}$")
-RESERVED = {"USD", "EUR", "GBP", "RUB", "CNY", "JPY", "CHF", "TRY", "RPC", "NVC", "ETX", "BTC", "ETH", "GLD", "XAU", "XAG", "OIL"}
+RESERVED = {"USD", "EUR", "GBP", "RUB", "CNY", "JPY", "CHF", "TRY", "RPC", "NVC", "ETX", "BTC", "ETH", "GLD", "XAU", "XAG", "OIL",
+            "CAD", "AUD", "SEK", "NOK", "PLN", "UAH", "KZT", "INR", "BRL", "KRW", "MXN", "ZAR"}
 MAX_GOLD = 100_000.0
+
+# Если в новости нет кода/названия — берём узнаваемое имя для крупных стран.
+DEFAULT_CODES = {
+    "DEU": ("DEM", "Немецкая марка"), "FRA": ("FRF", "Французский франк"),
+    "ITA": ("ITL", "Итальянская лира"), "ESP": ("ESP", "Испанская песета"),
+    "NLD": ("NLG", "Нидерландский гульден"), "BEL": ("BEF", "Бельгийский франк"),
+    "AUT": ("ATS", "Австрийский шиллинг"), "GRC": ("GRD", "Греческая драхма"),
+    "PRT": ("PTE", "Португальский эскудо"), "FIN": ("FIM", "Финская марка"),
+    "IRL": ("IEP", "Ирландский фунт"), "GBR": ("GBX", "Британский фунт"),
+    "USA": ("USN", "Доллар США"), "CHN": ("CNX", "Китайский юань"),
+    "RUS": ("RUBX", "Российский рубль"), "JPN": ("JPX", "Японская йена"),
+    "TUR": ("TRX", "Турецкая лира"), "IND": ("INX", "Индийская рупия"),
+}
+
+# Ввод новой валюты, а не просто упоминание валютного рынка.
+INTRO_RE = re.compile(
+    r"(?:(?:ввод|введ|вводит|введен|введён|объяв|представ|запуск|переход|замен|учреж|созда)\w*.{0,90}"
+    r"(?:валют(?:а|у|ы|е|ой|ою)?\b|currency\b|денежн\w* единиц)|нов\w*\s+"
+    r"(?:валют(?:а|у|ы|е|ой|ою)?\b|денежн\w* единиц)|"
+    r"(?:валют(?:а|у|ы|е|ой|ою)?\b|currency\b).{0,70}"
+    r"(?:ввод|введ|вводит|объяв|представ|запуск|переход|замен|учреж|созда))", re.I)
+MONEY_RE = re.compile(r"валют|currency|денежн\w* единиц", re.I)
 
 
 # ---------------------------------------------------------------- хранилище
@@ -59,7 +82,8 @@ def _target(c: dict) -> float:
 
 # ---------------------------------------------------------------- операции (вызывать через db.arun)
 
-def create(code: str, name: str, iso: str, creator: int, gold: float, base: float = None, year=None):
+def create(code: str, name: str, iso: str, creator: int, gold: float, base: float = None, year=None,
+           auto: bool = False, source: str = "", source_author: int = 0, source_text: str = ""):
     """Возвращает (ok, сообщение или запись)."""
     code = code.upper()
     d = load()
@@ -71,11 +95,108 @@ def create(code: str, name: str, iso: str, creator: int, gold: float, base: floa
         return False, f"У страны <b>{esc(_name(iso))}</b> уже есть своя валюта."
     gold = max(0.0, min(MAX_GOLD, gold))
     base = base if base and base > 0 else default_rate(gold)
-    rec = {"name": name, "iso": iso, "creator": creator, "year": year, "gold": gold, "gold0": max(1.0, gold),
-           "base": round(base, 4), "rate": round(base, 4), "h": [round(base, 4)]}
+    rec = {"code": code, "name": name, "iso": iso, "creator": creator, "year": year, "gold": gold,
+           "gold0": max(1.0, gold), "base": round(base, 4), "rate": round(base, 4), "h": [round(base, 4)],
+           "auto": bool(auto), "source": source, "source_author": int(source_author or 0),
+           "source_text": (source_text or "")[:500]}
     d[code] = rec
     _save(d)
     return True, rec
+
+
+def _auto_code(iso: str, d: dict):
+    code, name = DEFAULT_CODES.get(iso, ("", ""))
+    if not code or code in RESERVED or code in d:
+        base = (iso or "XXX").upper()[:3]
+        code, i = (base + "N")[:4], 2
+        letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        while code in RESERVED or code in d:
+            code = (base + letters[i % len(letters)])[:4]
+            i += 1
+    return code, name or f"Новая валюта {_name(iso)}"
+
+
+def _text_name(text: str, iso: str, fallback: str) -> str:
+    quoted = re.findall(r"[«\"“]([^»\"”]{2,40})[»\"”]", text or "")
+    for q in quoted:
+        q = re.sub(r"\s+", " ", q).strip(" .")
+        if q and not MONEY_RE.fullmatch(q):
+            return q[:30]
+    m = re.search(r"валют[ауы]\s+([А-Яа-яЁёA-Za-z][^,.;!?]{2,35})", text or "", re.I)
+    if m:
+        cand = re.sub(r"\s+", " ", m.group(1)).strip(" .")
+        if cand and not re.match(r"(?:на\s|в\s|для\s|страны|территории)", cand, re.I):
+            return cand[:30]
+    return fallback
+
+
+def _text_num(text: str, word: str):
+    m = re.search(rf"{word}\s*[:\-]?\s*(\d[\d.,]*)", text or "", re.I)
+    if not m:
+        return None
+    try:
+        return float(m.group(1).replace(",", ".").replace(" ", ""))
+    except ValueError:
+        return None
+
+
+def is_currency_news(text: str) -> bool:
+    return bool(text and MONEY_RE.search(text) and INTRO_RE.search(text))
+
+
+def observe(iso: str, text: str, author_id: int = 0, source: str = "fact", year=None):
+    """Если новость объявляет новую валюту — создать её. Вызывать через db.arun."""
+    if not iso or not is_currency_news(text):
+        return None
+    iso = iso.upper()
+    d = load()
+    if any(c.get("iso") == iso for c in d.values()):
+        return None
+    code, fallback = _auto_code(iso, d)
+    cm = re.search(r"(?:код\w*|code\w*|тикер\w*|ticker\w*)\s*[:\-]?\s*([A-ZА-ЯЁ]{3,4})\b", text or "")
+    if cm and cm.group(1) not in RESERVED and cm.group(1) not in d:
+        code = cm.group(1)
+    name = _text_name(text, iso, fallback)
+    gold = _text_num(text, r"золот\w*") or 0.0
+    rate = _text_num(text, r"курс\w*") or 1.0
+    ok, rec = create(code, name, iso, author_id, gold, rate, year, auto=True, source=source,
+                     source_author=author_id, source_text=text)
+    return rec if ok and isinstance(rec, dict) else None
+
+
+def delete_auto(code: str) -> bool:
+    """Удалить только валюту, созданную ботом из новости (ручную не трогаем)."""
+    d = load()
+    c = d.get((code or "").upper())
+    if not c or not c.get("auto"):
+        return False
+    del d[code.upper()]
+    _save(d)
+    return True
+
+
+def delete_auto_for_source(author_id: int, text: str) -> int:
+    """Откат поста/действия: убрать валюты, которые появились именно из этого текста."""
+    d = load()
+    needle = (text or "")[:500]
+    codes = [code for code, c in d.items()
+             if c.get("auto") and int(c.get("source_author") or 0) == int(author_id or 0)
+             and (c.get("source_text") or "") == needle]
+    for code in codes:
+        del d[code]
+    if codes:
+        _save(d)
+    return len(codes)
+
+
+async def auto_observe(tags, text: str, author_id: int = 0):
+    """Из факта/поста: если объявлена новая валюта, создать её у страны из тегов/текста."""
+    if not is_currency_news(text):
+        return None
+    iso = next((i for tag in tags for i in find_countries(tag)), None) or next(iter(find_countries(text)), None)
+    if not iso:
+        return None
+    return await db.arun(observe, iso, text, author_id, "fact")
 
 
 def delete(code: str) -> bool:
@@ -164,9 +285,21 @@ def render_lines() -> list:
         h = c["h"]
         ch = (h[0] / h[-1] - 1) * 100 if len(h) > 1 and h[-1] else 0.0     # сила валюты: меньше единиц за $1 — крепче
         arrow = "🟢▲" if ch > 0.05 else "🔴▼" if ch < -0.05 else "⚪️▬"
-        out.append(f"<b>{esc(code)}</b> · {esc(c['name'])} <i>({esc(_name(c['iso']))})</i>")
+        auto = " 🆕" if c.get("auto") else ""
+        out.append(f"<b>{esc(code)}</b>{auto} · {esc(c['name'])} <i>({esc(_name(c['iso']))})</i>")
         out.append(f"   <b>{_fmt(c['rate'])}</b> {arrow} {ch:+.1f}% · 🥇 {_g(c['gold'])} т")
         out.append(f"   <code>{world.spark(h[-16:])}</code>")
+    return out
+
+
+def builtin_lines() -> list:
+    """Короткая сводка базовых валютных пар для /currency."""
+    m = world.market()["v"]
+    out = ["💱 <b>Базовые пары</b>"]
+    for asset in world.MARKET_CATS.get("fx", ("", []))[1]:
+        if asset not in world.ASSETS or not world.asset_active(asset):
+            continue
+        out.append(f"{world.ASSETS[asset][0]} · <b>{world.fmt_price(asset, m.get(asset, world.ASSETS[asset][1]))}</b>")
     return out
 
 
@@ -277,5 +410,10 @@ async def delcurrency_command(update, context):
 
 async def currency_command(update, context):
     lines = render_lines()
-    await safe_reply(update.effective_message, "\n".join(["🪙 <b>Валюты стран</b>"] + lines[1:]) if lines else
-                     "🪙 Новых валют пока нет. Создать: <code>/newcurrency КОД Название золото 500</code>")
+    base = builtin_lines()
+    if lines:
+        text = "\n".join(["🪙 <b>Валюты</b>"] + base + [""] + lines[1:])
+    else:
+        text = "\n".join(["🪙 <b>Валюты</b>"] + base +
+                         ["", "Новых валют пока нет. Создать: <code>/newcurrency КОД Название золото 500</code>"])
+    await safe_reply(update.effective_message, text)

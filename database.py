@@ -175,6 +175,12 @@ def init_db():
         cnt INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (user_id, day, kind)
     )""")
+    execute("""
+    CREATE TABLE IF NOT EXISTS player_nrp (
+        user_id INTEGER PRIMARY KEY,
+        cnt INTEGER NOT NULL DEFAULT 0,
+        last TEXT
+    )""")
 
     execute("""
     CREATE TABLE IF NOT EXISTS country_state (
@@ -409,6 +415,59 @@ def get_stats() -> dict:
     )
     r = rows[0] if rows else {}
     return {"total": r.get("total", 0), "verdicts": r.get("verdicts", 0), "tags": r.get("tags", 0)}
+
+
+# =====================================================================
+# СТАТИСТИКА ИГРОКОВ (панель «Игроки: инфо и роли»)
+# =====================================================================
+
+def inc_nrp(user_id: int, delta: int = 1):
+    """Считает NRP-замечания игроку (вердикты и посты, которые ИИ-ГМ счёл NRP)."""
+    execute(
+        "INSERT INTO player_nrp (user_id, cnt, last) VALUES (?, ?, ?) "
+        "ON CONFLICT(user_id) DO UPDATE SET cnt = cnt + ?, last = excluded.last",
+        (int(user_id), max(0, int(delta)), _now(), max(0, int(delta))),
+    )
+
+
+def get_nrp(user_id: int) -> int:
+    rows = execute("SELECT cnt FROM player_nrp WHERE user_id = ?", (int(user_id),))
+    return rows[0]["cnt"] if rows else 0
+
+
+def known_player_ids() -> list:
+    """Все, кто когда-либо писал факты (для списка игроков в админ-панели)."""
+    rows = execute(
+        "SELECT DISTINCT author_id AS uid FROM facts "
+        "WHERE author_id IS NOT NULL AND author_id > 0"
+    )
+    return [int(r["uid"]) for r in rows if r["uid"]]
+
+
+def player_overview(user_id: int) -> dict:
+    """Сводка по игроку: факты, посты, вердикты, NRP, операции, решения, ходы в войнах, деньги."""
+    uid = int(user_id)
+    out = {"facts": 0, "fact_posts": 0, "verdicts": 0, "last": "", "nrp": 0,
+           "ops": 0, "actions": 0, "moves": 0, "money": 0.0}
+    rows = execute(
+        "SELECT COALESCE(SUM(CASE WHEN is_verdict = 0 THEN 1 ELSE 0 END), 0) AS fact_rows, "
+        "COUNT(DISTINCT CASE WHEN is_verdict = 0 THEN text END) AS fact_posts, "
+        "COALESCE(SUM(is_verdict), 0) AS verdicts, "
+        "COALESCE(MAX(created_at), '') AS last FROM facts WHERE author_id = ?",
+        (uid,),
+    )
+    if rows:
+        out["facts"] = int(rows[0]["fact_rows"] or 0)
+        out["fact_posts"] = int(rows[0]["fact_posts"] or 0)
+        out["verdicts"] = int(rows[0]["verdicts"] or 0)
+        out["last"] = rows[0]["last"] or ""
+    out["nrp"] = get_nrp(uid)
+    for key, table in (("ops", "ops"), ("actions", "player_actions"), ("moves", "war_moves")):
+        r = execute(f"SELECT COUNT(*) AS c FROM {table} WHERE user_id = ?", (uid,))
+        out[key] = int(r[0]["c"] or 0) if r else 0
+    r = execute("SELECT COALESCE(SUM(dirty + clean), 0) AS m FROM funds WHERE user_id = ?", (uid,))
+    out["money"] = float(r[0]["m"] or 0) if r else 0.0
+    return out
 
 
 # =====================================================================

@@ -208,7 +208,8 @@ async def execute_spy(bot, user, spec: dict) -> str:
 
     head = (f"🕵️ <b>ОТЧЁТ · ШПИОНАЖ</b>\n\n🎯 Цель: <b>{esc(tn)}</b> · {KIND_RU.get(spec['kind'], 'секреты')}\n"
             f"🏳️ Заказчик: {esc(an)}  ·  💼 Бюджет: <b>${spec['budget']:,}</b>"
-            + (f" <i>({esc(spec['budget_note'])})</i>" if spec["budget_note"] else "") + f"\n📋 {plan}\n")
+            + (f" <i>({esc(spec['budget_note'])})</i>" if spec["budget_note"] else "")
+            + (" · 🏛 из бюджета страны" if spec.get("budget_paid") else "") + f"\n📋 {plan}\n")
     if not items:
         return head + "\n🕶 Агенты вернулись ни с чем: подходящего материала не нашли." + (f"\nℹ️ <i>{esc(spec['_why'])}</i>" if spec.get("_why") else "")
 
@@ -318,7 +319,7 @@ async def execute_infiltrate(bot, user, spec: dict) -> str:
     rank = spec.get("rank", 1)
     recs = await db.arun(db.list_recruits, user.id)
     if not recs:
-        return ("🕴 <b>Нет свободных агентов.</b> Агентов нужно нанимать за деньги: <code>/hire</code> (кандидаты с резюме), "
+        return ("🕴 <b>Нет свободных агентов.</b> Агентов нужно нанимать за счёт бюджета страны: <code>/hire</code> (кандидаты с резюме), "
                 "потом снова <code>/spy</code>.")
     rec = max(recs, key=lambda r: (agency.parse_skills(r["skills"])["infiltration"], r["loyalty"]))
     rsk = agency.parse_skills(rec["skills"])
@@ -366,7 +367,8 @@ async def execute_infiltrate(bot, user, spec: dict) -> str:
     out = (f"🕵️ <b>ОТЧЁТ · ВНЕДРЕНИЕ АГЕНТА</b>\n\n🎯 Цель: <b>{esc(tn)}</b> · {RANK_RU[rank]} (уровень {rank}/3)\n"
            f"👤 Агент: <b>{esc(rec['name'])}</b> · внедрение {rsk['infiltration']}, скрытность {rsk['stealth']}\n"
            f"🏳️ Заказчик: {esc(an)}  ·  💼 Бюджет: <b>${spec['budget']:,}</b>"
-           + (f" <i>({esc(spec['budget_note'])})</i>" if spec["budget_note"] else "") + f"\n📋 {plan_text(spec, pq)}\n"
+           + (f" <i>({esc(spec['budget_note'])})</i>" if spec["budget_note"] else "")
+           + (" · 🏛 из бюджета страны" if spec.get("budget_paid") else "") + f"\n📋 {plan_text(spec, pq)}\n"
            f"🛡 Контрразведка цели: <b>{ci:.0f}</b>\n🎲 Шанс внедрения был ≈ {p_ok * 100:.0f}%\n\n"
            + (f"✅ <b>Итог: агент внедрён</b>\n🕴 Теперь: +{min(25, 8 * rank)}% к краже секретов этой страны, периодические донесения "
               "(в личку), но агента могут раскрыть. Список: /agents" if success else
@@ -460,7 +462,8 @@ def _base(spec: dict, cs_a: dict, cs_t: dict, t0: dict, user_id: int = 0):
 def _head(spec: dict, title: str, pq: float) -> str:
     tn, an = ISO_RU.get(spec["target"], spec["target"]), ISO_RU.get(spec["actor"], spec["actor"])
     return (f"🕵️ <b>ОТЧЁТ · {title}</b>\n\n🎯 Цель: <b>{esc(tn)}</b>\n🏳️ Заказчик: {esc(an)}  ·  💼 Бюджет: <b>${spec['budget']:,}</b>"
-            + (f" <i>({esc(spec['budget_note'])})</i>" if spec["budget_note"] else "") + f"\n📋 {plan_text(spec, pq)}\n")
+            + (f" <i>({esc(spec['budget_note'])})</i>" if spec["budget_note"] else "")
+            + (" · 🏛 из бюджета страны" if spec.get("budget_paid") else "") + f"\n📋 {plan_text(spec, pq)}\n")
 
 
 async def _reveal(spec: dict, caught: bool):

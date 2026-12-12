@@ -19,6 +19,7 @@ import agency
 import config as C
 import database as db
 import ops
+import statebudget
 import world
 from auth import is_staff
 from events import build_context, format_event, publish, schedule_followup
@@ -31,15 +32,9 @@ from worldbank import ISO_RU, find_countries
 
 log = logging.getLogger(__name__)
 
-DEFAULT_TREASURY = 20_000_000.0
-
 
 async def treasury(iso: str) -> dict:
-    tr = world.get_treasury(iso)
-    if not tr:
-        await db.arun(world.set_treasury, iso, DEFAULT_TREASURY)
-        tr = world.get_treasury(iso)
-    return tr
+    return await statebudget.ensure(iso)
 
 
 async def _active_agent(user_id: int, target: str, min_rank: int = 1):
@@ -89,7 +84,7 @@ async def divert_command(update, context):
     tr = await treasury(target)
     amount = min(amount, tr["cur"] * 0.5)
     if amount < 1000:
-        await safe_reply(msg, "❌ В казне почти ничего не осталось брать.")
+        await safe_reply(msg, "❌ В бюджете почти ничего не осталось брать.")
         return
 
     t0 = world.tension()
@@ -122,11 +117,11 @@ async def divert_command(update, context):
         await db.arun(db.burn_agent, ag["id"])
         revealed = await _reveal({"actor": "?", "target": target}, random.random() < 0.5)
         scandal = revealed == "sponsor"
-        report.append(f"\n🚨 <b>Операцию заметили!</b> ${clawback:,.0f} заморожено и возвращено в казну.".replace(",", " "))
+        report.append(f"\n🚨 <b>Операцию заметили!</b> ${clawback:,.0f} заморожено и возвращено в бюджет.".replace(",", " "))
         report.append(f"☠️ Агент раскрыт и выведен из строя.\n{REVEAL_TXT[revealed]}")
         if scandal:
             rp = get_rp_datetime()
-            h, b = "Коррупционный скандал", f"В стране {ISO_RU.get(target, target)} раскрыто хищение из казны через внедрённого агента."
+            h, b = "Коррупционный скандал", f"В стране {ISO_RU.get(target, target)} раскрыто хищение из бюджета через внедрённого агента."
             await publish(context.bot, format_event("corruption", [target], rp, h, b))
             report.append("📢 Скандал попал в мировые новости.")
         if amount > 0:

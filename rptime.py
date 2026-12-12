@@ -35,6 +35,8 @@ def set_rp_year(year: int):
     n = now_msk()
     db.set_setting("rp_year", str(year))
     db.set_setting("rp_anchor_date", n.date().isoformat())
+    if not db.get_setting("rp_start_year"):          # база РП-экономики: первый заданный год
+        db.set_setting("rp_start_year", str(year))
     return n
 
 

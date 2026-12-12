@@ -53,6 +53,163 @@ async def tension_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await safe_reply(update.effective_message, text, reply_markup=markup)
 
 
+async def project_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/project описание — оценить стоимость и срок большого проекта для страны."""
+    import projects
+    msg, user = update.effective_message, update.effective_user
+    text = " ".join(context.args or []).strip()
+    if len(text) < 3:
+        await safe_reply(msg, "🏗 Используй: <code>/project космическая программа</code>\n"
+                              "Можно указать страну: <code>/project Беларусь космическая программа</code>.\n"
+                              "Бот учтёт ВВП, опыт страны, существующие программы, войны и напряжённость.")
+        return
+    isos = find_countries(text)
+    iso = isos[0] if isos else world.mycountry(user.id)
+    if not iso:
+        await safe_reply(msg, "🏳️ Сначала выбери страну: <code>/mycountry Россия</code>")
+        return
+    est, err = await projects.analyze(iso, text)
+    if err:
+        await safe_reply(msg, "🏗 " + err)
+        return
+    await safe_reply(msg, projects.format_estimate(iso, est))
+
+
+async def resource_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/resource — ресурсы страны; price ЦЕНА; free; find (админ) — новое месторождение."""
+    import resources
+    import economy
+    msg, user = update.effective_message, update.effective_user
+    iso = world.mycountry(user.id)
+    if not iso:
+        await safe_reply(msg, "⛏ Сначала выбери страну: <code>/mycountry Россия</code>")
+        return
+    args = context.args or []
+    sub = (args[0].lower() if args else "")
+    if sub in ("price", "цена", "fix", "фикс") and len(args) >= 3:
+        asset = resources.alias(args[1])
+        try:
+            price = float(args[2].replace(",", "."))
+        except ValueError:
+            price = 0
+        if not asset or price <= 0:
+            await safe_reply(msg, "Используй: <code>/resource price золото 1500</code>")
+            return
+        ok, note = await db.arun(resources.set_price, iso, asset, price)
+        if not ok:
+            await safe_reply(msg, "❌ " + note)
+            return
+        economy.invalidate()
+        m = world.market()
+        changed = resources.apply_market(m)
+        if changed:
+            await db.arun(world.save_market, m)
+        share = resources.SHARES.get(asset, {}).get(iso, 0.0)
+        extra = ("\n👑 Твоя доля большая — мировая цена будет постепенно идти к твоей."
+                 if share >= resources.HEGEMON_SHARE else
+                 f"\nℹ️ Твоя доля {share * 100:.1f}% — на мировую цену это почти не влияет; в своём ВВП цена учитывается частично.")
+        await safe_reply(msg, f"✅ {note}{extra}")
+        return
+    if sub in ("free", "снять", "unfix", "отпустить") and len(args) >= 2:
+        asset = resources.alias(args[1])
+        if not asset or not await db.arun(resources.clear_price, iso, asset):
+            await safe_reply(msg, "Не нашёл такую зафиксированную цену.")
+            return
+        economy.invalidate()
+        await safe_reply(msg, f"✅ Фиксация цены на {world.ASSETS[asset][0]} снята.")
+        return
+    if sub in ("find", "найти", "месторождение"):
+        if not is_staff(user.id):
+            await safe_reply(msg, "❌ Искать месторождения может только админ/владелец (для теста и событий).")
+            return
+        target, asset = iso, None
+        if len(args) >= 3:
+            isos = find_countries(args[1])
+            target = isos[0] if isos else iso
+            asset = resources.alias(args[2])
+        elif len(args) >= 2:
+            asset = resources.alias(args[1])
+        if not asset:
+            await safe_reply(msg, "Используй: <code>/resource find золото</code> или <code>/resource find Россия золото</code>")
+            return
+        p = await db.arun(resources.add_project, target, asset, 3)
+        economy.invalidate()
+        await safe_reply(msg, f"⛏ Новое месторождение: {resources.project_line(p)}\n"
+                              f"Страна: <b>{esc(ISO_RU.get(target, target))}</b>. ВВП вырастет после завершения стройки.")
+        return
+    await safe_reply(msg, resources.panel_text(iso))
+
+
+async def un_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/un — панель ООН; /un vote yes|no|abstain [id]; /un appeal — попросить ООН отреагировать."""
+    import un
+    msg, user = update.effective_message, update.effective_user
+    iso = world.mycountry(user.id)
+    args = context.args or []
+    sub = args[0].lower() if args else ""
+    if sub in ("vote", "голос", "голосовать", "г"):
+        if not iso:
+            await safe_reply(msg, "🏳️ Сначала выбери страну: <code>/mycountry Россия</code>")
+            return
+        vote = un.latest_open()
+        if not vote:
+            await safe_reply(msg, "🇺🇳 Сейчас нет открытых голосований. Смотри /un")
+            return
+        choice = args[1] if len(args) > 1 else ""
+        if not choice:
+            await safe_reply(msg, "Используй: <code>/un vote yes</code>, <code>/un vote no</code> или <code>/un vote abstain</code>")
+            return
+        vid = int(args[2]) if len(args) > 2 and args[2].isdigit() else int(vote["id"])
+        updated, err = await db.arun(un.set_vote, vid, iso, choice)
+        if err:
+            await safe_reply(msg, "❌ " + err)
+            return
+        await safe_reply(msg, f"🗳 Голос <b>{esc(ISO_RU.get(iso, iso))}</b> учтён: "
+                              f"<b>{ {'yes':'за','no':'против','abstain':'воздержался'}.get(updated['votes'].get(iso), choice) }</b>\n\n"
+                              + un.panel_text(iso))
+        return
+    if sub in ("appeal", "обратиться", "помощь", "помогите"):
+        if not iso:
+            await safe_reply(msg, "🏳️ Сначала выбери страну: <code>/mycountry Россия</code>")
+            return
+        against = next(iter(find_countries(" ".join(args[1:]))), "") if len(args) > 1 else ""
+        vote = await un.appeal(context.bot, iso, against, "condemn",
+                               "Страна просит ООН отреагировать на угрозу, давление или агрессию.")
+        if not vote:
+            await safe_reply(msg, "🇺🇳 ООН сейчас не работает или уже есть свежее голосование по этой стране.")
+            return
+        await safe_reply(msg, f"🇺🇳 Обращение принято. Голосование <b>#{vote['id']}</b> открыто.\n\n" + un.panel_text(iso))
+        return
+    await safe_reply(msg, un.panel_text(iso))
+
+
+async def economy_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/economy — панель экономики своей страны; /economy start 2000 — база World Bank (админ)."""
+    import economy
+    msg, user = update.effective_message, update.effective_user
+    args = context.args or []
+    sub = args[0].lower() if args else ""
+    if sub in ("start", "base", "база", "anchor", "статус", "status"):
+        if not is_staff(user.id):
+            await safe_reply(msg, "❌ Менять базу экономики может только админ/владелец.")
+            return
+        if sub in ("статус", "status") or len(args) < 2:
+            await safe_reply(msg, economy.status_text())
+            return
+        if not args[1].isdigit() or not 1900 <= int(args[1]) <= 2100:
+            await safe_reply(msg, "Используй: <code>/economy start 2000</code> (год от 1900 до 2100).")
+            return
+        year = int(args[1])
+        await db.arun(db.set_setting, "econ_start_year", str(year))
+        economy.invalidate()
+        await safe_reply(msg, f"🏛 Стартовая база РП-экономики: <b>{year}</b>.\n"
+                              "World Bank за этот год — старт, дальше ВВП/население/армия/бюджет/долг "
+                              "живут по событиям, решениям и войнам.\n\n" + economy.status_text())
+        return
+    text, markup = await ui.economy_screen(user)
+    await safe_reply(msg, text, reply_markup=markup)
+
+
 async def mycountry_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg, user = update.effective_message, update.effective_user
     text = " ".join(context.args or [])
@@ -259,6 +416,11 @@ def _war_persist(a, b, start, year, t):
         text = f"Идёт война между {na} и {nb}." if start else f"Война между {na} и {nb} завершена, заключён мир."
         db.add_fact(f"world_{na.lower()}", text, 0, "rp_war", year)
         world.save_tension(t)
+        try:
+            import economy
+            economy.invalidate()
+        except Exception:
+            pass
     return ok
 
 
@@ -372,7 +534,7 @@ async def rollback_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 @staff_only
 async def strict_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """/strict add|del @ник|ID (или ответом) — особые личности с усиленным фильтром НРП; /strict list — список."""
-    from auth import set_strict, strict_ids
+    from auth import is_main_owner, is_owner, set_strict, strict_ids
     msg = update.effective_message
     args = context.args or []
     sub = args[0].lower() if args else "list"
@@ -392,6 +554,9 @@ async def strict_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         target = int(a) if a.lstrip("-").isdigit() else await db.arun(db.find_author_id, a)
     if not target:
         await safe_reply(msg, "❌ Не нашёл игрока. Укажи ID, @ник (он должен был писать посты) или ответь на его сообщение.")
+        return
+    if is_owner(target) and not is_main_owner(update.effective_user.id):
+        await safe_reply(msg, "⛔ Владельцу фильтр НРП может менять только главный владелец.")
         return
     on = sub in ("add", "добавить")
     changed = await db.arun(set_strict, target, on)
@@ -441,7 +606,7 @@ ORDER_PROMPT["spy"] = ("🕶 <b>Шпионаж</b>\n\nОпиши операци�
                        "— красть чертежи и секретные новости (даже если о них не писали: ИИ знает историю эпохи), шпионить за страной "
                        "(выяснить, что готовит), внедрять агентов в правительство и действовать через них (слив, саботаж, доступ). "
                        "Напиши, от лица какой страны, чем располагаете. Формат не важен.\n"
-                       "ИИ-ГМ оценит план (🟢 хороший · 🟡 средний · 🔴 слабый). Чем сильнее зашифрован секрет и крепче "
+                       "💰 Стоимость операции списывается из бюджета твоей страны (смотри /agents или /economy). ИИ-ГМ оценит план (🟢 хороший · 🟡 средний · 🔴 слабый). Чем сильнее зашифрован секрет и крепче "
                        "контрразведка цели, тем сложнее.\n<i>Жду твоё сообщение (10 минут).</i>")
 
 
@@ -483,6 +648,29 @@ async def _spy_from_text(update: Update, context: ContextTypes.DEFAULT_TYPE, tex
             context.user_data["pending_order"] = ("spy", time.time(), text[:1800])
             await safe_reply(msg, f"❓ {esc(err)}.\nДопиши недостающее одним сообщением — я учту всё сказанное.")
             return
+        if not staff:
+            own_iso = world.mycountry(user.id)
+            if own_iso:
+                spec["actor"] = own_iso          # бюджет и заказчик — только своя страна
+        import statebudget
+        if spec.get("action") == "infiltrate" and not await db.arun(db.list_recruits, user.id):
+            _op_cd.reset((user.id, "spy"))
+            await safe_reply(msg, "🕴 Нет свободных агентов для внедрения. Сначала <code>/hire</code>, потом снова <code>/spy</code>.")
+            return
+        if spec.get("action") == "agent":
+            agents = [a for a in await db.arun(db.list_agents, user.id)
+                      if a["active"] and a["target"] == spec["target"]]
+            if not agents:
+                _op_cd.reset((user.id, "spy"))
+                await safe_reply(msg, f"🕴 У тебя нет активных агентов в правительстве "
+                                      f"<b>{esc(ISO_RU.get(spec['target'], spec['target']))}</b>. Сначала внедри агента.")
+                return
+        ok, _budget_iso, _tr, pay_err = await statebudget.pay_iso(spec["actor"], spec["budget"])
+        if not ok:
+            _op_cd.reset((user.id, "spy"))
+            await safe_reply(msg, f"❌ {pay_err}\n<i>Шпионская операция оплачивается из бюджета страны.</i>")
+            return
+        spec["budget_paid"] = True
         report = await spy.execute_spy(context.bot, user, spec)
     except Exception:
         _op_cd.reset((user.id, "spy"))
@@ -646,14 +834,16 @@ async def treasury_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     isos = find_countries(text)
     if not isos:
         await safe_reply(msg, "Используй: <code>/treasury Россия</code> (посмотреть) или "
-                              "<code>/treasury Россия 50млн</code> (задать базовую казну)")
+                              "<code>/treasury Россия 50млн</code> (задать бюджет разведки вручную)")
         return
     iso = isos[0]
     budget = ops.parse_budget(text)
     name = esc(ISO_RU.get(iso, iso))
     if not budget:
         tr = await finance.treasury(iso)
-        await safe_reply(msg, f"💰 Казна <b>{name}</b>: <code>${tr['cur']:,.0f}</code> / база ${tr['base']:,.0f}".replace(",", " "))
+        await safe_reply(msg, f"💰 Бюджет <b>{name}</b>: <code>${tr['cur']:,.0f}</code> / {tr['base']:,.0f}".replace(",", " ")
+                              + "\n<i>Это бюджет страны для разведки: из него платят за агентов, обучение, штаб и шпионские операции.</i>")
         return
+    await db.arun(db.set_setting, f"budget_manual_{iso}", "1")
     await db.arun(world.set_treasury, iso, budget)
-    await safe_reply(msg, f"💰 Казна <b>{name}</b> установлена: <code>${budget:,.0f}</code>".replace(",", " "))
+    await safe_reply(msg, f"💰 Бюджет <b>{name}</b> установлен вручную: <code>${budget:,.0f}</code>".replace(",", " "))

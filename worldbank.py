@@ -238,13 +238,19 @@ def format_value(value: float, kind: str) -> str:
         return f"{value:.1f} лет"
     if kind == "usd_pc":
         return f"{value:,.0f} $".replace(",", " ")
+    if kind == "usd_signed":
+        sign = "−" if value < 0 else ("+" if value > 0 else "")
+        return sign + _usd(abs(value))
     if kind == "people":
         if value >= 1e9:
             return f"{value / 1e9:.2f} млрд чел."
         if value >= 1e6:
             return f"{value / 1e6:.1f} млн чел."
         return f"{value:,.0f} чел.".replace(",", " ")
-    # usd
+    return _usd(value)
+
+
+def _usd(value: float) -> str:
     if value >= 1e12:
         return f"{value / 1e12:.2f} трлн $"
     if value >= 1e9:

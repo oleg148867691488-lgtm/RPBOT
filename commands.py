@@ -65,6 +65,18 @@ def owner_only(fn):
     return wrapper
 
 
+def main_owner_only(fn):
+    """Только главный владелец: управление админами и необратимые действия с базой."""
+    @functools.wraps(fn)
+    async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        user = update.effective_user
+        if not user or not auth.is_main_owner(user.id):
+            await safe_reply(update.effective_message, "❌ Только для главного владельца бота.")
+            return
+        return await fn(update, context)
+    return wrapper
+
+
 # =====================================================================
 # КЛАВИАТУРЫ И ТЕКСТЫ
 # =====================================================================
@@ -124,7 +136,8 @@ def text_help(bot_username: str = "") -> str:
         "(страну с игроком бот не разыгрывает; ответ запоминается). На просьбу о помощи (гуманитарной, денежной, оружием) решает расчёт: "
         "слабой стране под ударом помогают охотнее, а агрессору и «чужому лагерю» (Германия — РФ) оружия не дадут.\n"
         "🪙 Своя валюта страны: <code>/newcurrency НОВР Новый рубль золото 500</code> — появится на бирже, курс зависит от золотого запаса, "
-        "напряжённости и событий в стране; список — <code>/currency</code>.\n"
+        "напряжённости и событий в стране; список — <code>/currency</code>. Если новость объявляет о введении новой валюты, "
+        "бот добавит её сам; откат новости/поста уберёт такую валюту.\n"
         "🕴 <code>/agents</code> — агентство теперь с кнопками: нанять, обучить, повысить, уволить, прокачать штаб.\n"
         "Или командой <code>/verdict</code> в ответ на сообщение.\n"
         f"Игроки: {C.VERDICT_LIMIT_PLAYER}/день (пауза {int(C.COOLDOWN_VERDICT_PLAYER)} с), "
@@ -132,12 +145,16 @@ def text_help(bot_username: str = "") -> str:
         "🔹 <b>Страны</b>\n"
         "<code>/info Россия</code> — сводка: база → World Bank → интернет.\n"
         "<code>/top 10 ввп</code>, <code>/top 5 население 2010</code>, "
-        "<code>/top ввп на душу</code>, <code>/top 10 армия</code>, <code>/top потери</code>. Данные Всемирного банка дополняют анкеты игроков (📝) и вердикты войн (⚔️): текущая численность армий, потери, население минус погибшие.\n\n"
+        "<code>/top ввп на душу</code>, <code>/top 10 армия</code>, <code>/top потери</code>, <code>/top госдолг</code>, <code>/top бюджет</code>. Данные Всемирного банка дополняют анкеты игроков (📝) и вердикты войн (⚔️): текущая численность армий, потери, население минус погибшие.\n\n"
         "🔹 <b>Сравнение и хроника</b>\n"
         "<code>/vs Россия США [год]</code> — таблица экономики и армии рядом.\n"
         "<code>/timeline Россия</code> — хронология фактов и вердиктов по годам.\n\n"
         "🔹 <b>Мир живёт</b>\n"
         "<code>/news</code> · <code>/market</code> · <code>/tension</code> — события, биржа, напряжённость.\n"
+        "<code>/economy</code> — экономика твоей страны: ВВП, население, армия, бюджет, госдолг и места в мире.\n"
+        "<code>/resource</code> — ресурсы страны, доли в мире, фиксация цены: <code>/resource price золото 1500</code>.\n"
+        "<code>/project космическая программа</code> — цена и срок проекта с учётом опыта страны (можно указать страну).\n"
+        "<code>/un</code> — ООН: голосования, веса стран и кто как голосует; голос: <code>/un vote yes|no|abstain</code>.\n"
         "<code>/op</code> — покушение: опиши операцию своими словами, ИИ-ГМ оценит план (хороший/средний/слабый).\n"
         "<code>/mycountry Россия</code> — твоя страна по умолчанию.\n"
         "<code>/myorg Название</code> — вместо страны: своя организация (или вступить в существующую).\n"
@@ -145,7 +162,8 @@ def text_help(bot_username: str = "") -> str:
         "<code>/myperson Имя, профессия, страна</code> — играть за человека-персонажа; <code>/do</code> — его личное действие (кнопки с идеями или свой текст), <code>/me</code> — карточка, <code>/skills</code> и <code>/learn навык</code> — навыки (дипломатия, бизнес, "
         "медиа, разведка, безопасность, лидерство): влияют на шанс успеха. Капитал растёт сам. У персонажа нет армии, шпионажа и валюты.\n"
         "<code>/spy</code> — шпионаж (личка): красть чертежи и секретные новости (в том числе реальные проекты эпохи), "
-        "шпионить за страной, внедрять агентов в правительство и действовать через них. Секретные новости тегом "
+        "шпионить за страной, внедрять агентов в правительство и действовать через них. Стоимость операции, найм, обучение "
+        "и штаб списываются из бюджета твоей страны. Секретные новости тегом "
         "ничего помечать не нужно — ГМ-ИИ сам по смыслу решает, секретно ли сообщение, и прячет его (в группе удаляет); "
         "добыча — <code>/loot</code>; агенты в правительстве — <code>/agents</code>. <code>/intel 300к</code> — прокачать разведку: легче красть, легче защищать свои секреты и агентов.\n"
         "<code>/divert Россия 500к</code> — агент ранга 3 выводит деньги из казны страны на твой счёт (риск растёт с суммой "
@@ -155,9 +173,9 @@ def text_help(bot_username: str = "") -> str:
         "во всех будущих операциях.\n"
         "<code>/agent sleep ID часы</code> — агент залегает на дно (не действует, но и не ловится); "
         "<code>/agent promote ID</code> — попытаться повысить агента в ранге.\n"
-        "<code>/hire</code> — агентов нужно нанимать за деньги (кандидаты с резюме); <code>/train A5 скрытность</code> — учить навыкам; "
+        "<code>/hire</code> — нанимать агентов за счёт бюджета страны (кандидаты с резюме); <code>/train A5 скрытность</code> — учить навыкам; "
         "<code>/hq</code> — прокачка штаба агентства (постоянная); <code>/agents</code> — вся агентура; <code>/fire</code> — уволить. Степень шифрования ИИ определяет сам по тексту.\n"
-        "<code>/war</code> — меню войн: выбери войну и запиши ход; <code>/war_verdict</code> — вердикт ИИ-ГМ по войне "
+        "<code>/war</code> — меню войн: выбери войну и запиши ход; в карточке — 🗺 <b>Карта войны</b> и 🕊 <b>Запросить мир</b> (противник примет/отклонит или выставит требования); <code>/war_verdict</code> — вердикт ИИ-ГМ по войне "
         "(история, дата, климат, местность, потери).\n"
         "<code>#франция усилил охрану президента</code> — новость с тегом: ИИ-ГМ сам пересчитает защиту страны.\n"
         "<code>/terror</code> — теракт (только в личке): опиши операцию своими словами, ИИ-ГМ сам поймёт место "
@@ -170,12 +188,12 @@ def text_help(bot_username: str = "") -> str:
         "/bulk и /bulkworld (реплаем на длинный текст) · /savechat · /saveworld\n"
         "/clear_history · /admins · /ops\n"
         "/event [тип] [страна] — событие вручную (теракт, кибер, рынок, митинг, забастовка, пропаганда, утрата, "
-        "инцидент, шок, дипломатия, альянс, открытие, выборы, коррупция, торговая война, стихия, эпидемия, переворот) "
+        "инцидент, шок, дипломатия, альянс, открытие, выборы, коррупция, торговая война, стихия, эпидемия, переворот, мятеж) "
         "· /security страна 0-100 — защита страны\n"
         "/newsidea текст — дать свою идею новости, бот сам оформит (есть и в 🛠 → 🎲 События мира)\n"
         "/war Страна1 Страна2 · /peace Страна1 Страна2 — война усиливает терроризм и протесты\n"
-        "/treasury Страна [сумма] — посмотреть или задать казну страны (по умолчанию $20 млн)\n"
-        "/givefunds ID сумма — выдать игроку чистые деньги разведки\n"
+        "/treasury Страна [сумма] — посмотреть или задать бюджет разведки страны (по умолчанию считается от ВВП)\n"
+        "/givefunds ID сумма — выдать игроку личные чистые деньги (не бюджет)\n"
         "/addcountry Название — добавить новую страну РП · /secrets · /delsecret id — управление секретами\n"
         "/rollback или слово «откат» — откатить новость (удалить из ленты и отменить последствия)\n"
         "/aiwar off|approve|auto — войны стран без игроков (объявляют с 06:00 до 22:00 МСК, чаще с соседями и своим регионом); /aiwar declare А Б; /reach А Б — как страна достаёт другую; "
@@ -189,7 +207,11 @@ def text_help(bot_username: str = "") -> str:
         "/autosecret [on|off] — автосекретность новостей (по умолчанию выключена: бот ничего не прячет и не удаляет)\n"
         "/rollbackpost [@ник|ID] или «откат поста» — откатить ПОСТ игрока (удалить из фактов и отменить влияние на защиту)\n"
         "🔹 <b>Для владельцев</b>\n"
-        "/clear_facts · /deltag тег · /addadmin · /deladmin\n\n"
+        "/economy start 2000 — стартовый год базы World Bank для РП-экономики (ВВП/население/армия/бюджет/долг)\n"
+        "/player [ID|@ник] — карточка игрока: страна, роль, факты, вердикты, НРП, операции (можно реплаем)\n"
+        "/promote ID · /demote ID — повысить игрока до админа / понизить обратно (главный владелец)\n"
+        "/clear_facts · /deltag тег · /addadmin · /deladmin (главный владелец)\n"
+        "🎖 В 🛠 админ-панели: «Игроки: инфо и роли» — там всё на кнопках.\n\n"
         "ℹ️ /myid — узнать свой ID и ID чата/темы."
     )
 
@@ -372,7 +394,7 @@ async def delfact_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await safe_reply(msg, "🗑 Запись удалена." if ok else "❌ Запись с таким id не найдена.")
 
 
-@owner_only
+@main_owner_only
 async def deltag_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg, args = update.message, context.args or []
     if not args:
@@ -406,7 +428,7 @@ async def clear_history_command(update: Update, context: ContextTypes.DEFAULT_TY
     await safe_reply(msg, "🧹 <b>История диалога очищена.</b>")
 
 
-@owner_only
+@main_owner_only
 async def clear_facts_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await safe_reply(
         update.message,
@@ -433,7 +455,7 @@ def _target_user_id(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return None
 
 
-@owner_only
+@main_owner_only
 async def addadmin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = _target_user_id(update, context)
     if not uid:
@@ -444,7 +466,7 @@ async def addadmin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                      else f"ℹ️ <code>{uid}</code> уже админ (или владелец).")
 
 
-@owner_only
+@main_owner_only
 async def deladmin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = _target_user_id(update, context)
     if not uid:
@@ -457,9 +479,12 @@ async def deladmin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 @staff_only
 async def admins_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    owners = ", ".join(f"<code>{i}</code>" for i in sorted(C.OWNER_IDS)) or "—"
+    main = ", ".join(f"<code>{i}</code>" for i in sorted(C.OWNER_IDS) if auth.is_main_owner(i)) or "—"
+    limited = ", ".join(f"<code>{i}</code>" for i in sorted(C.OWNER_IDS) if auth.is_limited_owner(i)) or "—"
     staff = ", ".join(f"<code>{i}</code>" for i in auth.staff_list()) or "—"
-    await safe_reply(update.message, f"👑 <b>Владельцы:</b> {owners}\n🛡 <b>Админы:</b> {staff}")
+    await safe_reply(update.message, f"👑 <b>Главный владелец:</b> {main}\n"
+                                     f"🛡 <b>Ограниченные владельцы:</b> {limited}\n"
+                                     f"🛡 <b>Админы:</b> {staff}")
 
 
 # =====================================================================
@@ -622,11 +647,14 @@ async def info_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # =====================================================================
 
 TOP_METRICS = [
+    (("долг к ввп", "долг/ввп", "госдолг к ввп"), ranking.DEBT_PCT, "pct", "долгу к ВВП"),
+    (("госдолг", "долг"), ranking.DEBT, "usd", "госдолгу"),
+    (("военные расходы", "военный бюджет", "оборон", "расход"), "MS.MIL.XPND.CD", "usd", "военным расходам"),
+    (("бюджет", "профицит", "дефицит"), ranking.BUDGET, "usd_signed", "бюджету"),
     (("на душу",), "NY.GDP.PCAP.CD", "usd_pc", "ВВП на душу населения"),
     (("населен", "population"), "SP.POP.TOTL", "people", "населению"),
     (("потер", "жертв", "убит"), "RP.LOSSES", "people", "потерям в войнах"),
-    (("расход", "бюджет", "оборон"), "MS.MIL.XPND.CD", "usd", "военным расходам"),
-    (("арми", "военн", "вооружён", "вооружен"), "MS.MIL.TOTL.P1", "people", "численности армии"),
+    (("арми", "вооружён", "вооружен"), "MS.MIL.TOTL.P1", "people", "численности армии"),
     (("ввп", "экономик", "gdp"), "NY.GDP.MKTP.CD", "usd", "ВВП"),
 ]
 _TOP_STOP = {"стран", "страны", "по", "топ", "в", "года", "год", "г", "за"}
@@ -808,8 +836,8 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await db.arun(db.clear_history, chat.id, user_id)
         await edit_html(query, "🧹 <b>История диалога очищена.</b>", back_keyboard())
     elif data == "menu_clear_facts":
-        if not is_owner(user_id):
-            await edit_html(query, "❌ Очистить всю базу может только владелец.", back_keyboard())
+        if not auth.is_main_owner(user_id):
+            await edit_html(query, "❌ Очистить всю базу может только главный владелец.", back_keyboard())
             return
         await edit_html(
             query,
@@ -821,8 +849,8 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ]),
         )
     elif data == "menu_clear_facts_confirm":
-        if not is_owner(user_id):
-            await edit_html(query, "❌ Очистить всю базу может только владелец.", back_keyboard())
+        if not auth.is_main_owner(user_id):
+            await edit_html(query, "❌ Очистить всю базу может только главный владелец.", back_keyboard())
             return
         await db.arun(db.clear_all_facts)
         await db.arun(world.reset_players_and_wars)             # страны игроков и войны сбрасываются вместе с памятью

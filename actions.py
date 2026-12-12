@@ -75,6 +75,11 @@ def _persist(user, iso, text, summary, applied, st, t, ev):
     world.save_tension(t)
     if ev:
         db.add_world_event("decree", iso, 1, f"{ev[0]}\n{ev[1]}", ev[2])
+    try:
+        import economy
+        economy.invalidate()
+    except Exception:
+        pass
 
 
 async def run_action(bot, user, iso: str, text: str, chat_id: int = None, thread_id: int = 0):
@@ -102,12 +107,25 @@ async def run_action(bot, user, iso: str, text: str, chat_id: int = None, thread
 
     if public:
         await publish(bot, format_event("decree", [iso], rp, head, summary))
+    try:
+        import society
+        await db.arun(society.observe, iso, text)
+    except Exception:
+        log.exception("Не удалось обновить законы/мобилизацию из действия")
+    cur_note = ""
+    try:
+        import currencies
+        rec = await db.arun(currencies.observe, iso, text, user.id, "action")
+        if rec:
+            cur_note = f"\n🪙 Введена новая валюта: <b>{esc(rec.get('code') or '')}</b> — {esc(rec.get('name') or '')}."
+    except Exception:
+        log.exception("Не удалось добавить валюту из действия")
 
     lines = [f"{LABELS[k]} {v:+.1f} → <b>{st[k]:.1f}</b>" for k, v in applied.items() if abs(v) >= 0.1]
     if abs(eff["tension"]) >= 0.5:
         lines.append(f"🌡 Напряжённость {eff['tension']:+.0f}")
     body = "\n".join(lines) or "<i>Эффект почти нулевой (уровень уже высок или действие слишком мелкое).</i>"
-    return (f"✅ <b>ГМ принял решение</b>\n<i>{esc(summary)}</i>\n\n{body}\n\n"
+    return (f"✅ <b>ГМ принял решение</b>\n<i>{esc(summary)}</i>\n\n{body}{cur_note}\n\n"
             f"<i>{'📢 Опубликовано в мировых новостях. ' if public else '🤫 Тайное решение. '}"
             "Усиления со временем ослабевают.</i>"), True
 

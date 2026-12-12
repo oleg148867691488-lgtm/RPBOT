@@ -376,15 +376,14 @@ async def tick(bot):
 # ---------------------------------------------------------------- ООН
 
 async def un_appeal(bot, iso: str, dem: str):
-    """Страна обращается в Совбез ООН: новость и факт."""
-    from aiwars import _blurb, _publish
-    from rptime import get_rp_datetime
-    fb = f"{_name(iso)} обратилась в Совет Безопасности ООН из-за угроз со стороны {_name(dem)} и просит осудить давление."
-    text = await _blurb(f"{_name(iso)} обращается в Совет Безопасности ООН из-за угроз и давления со стороны {_name(dem)}. "
-                        "Результат голосования не называй, он ещё неизвестен.", fb)
-    await _publish(bot, f"🇺🇳 <b>{esc(_name(iso))} обратилась в Совбез ООН</b>\n{esc(text)}")
-    await db.arun(db.add_fact, _name(iso).lower(), f"{_name(iso)} обратилась в СБ ООН из-за давления {_name(dem)}: {text}", 0,
-                  "rp_events", get_rp_datetime().get("year"))
+    """Страна обращается в Совбез ООН: новость + голосование (un.py)."""
+    try:
+        import un
+        await un.appeal(bot, iso, dem, "condemn",
+                        f"{_name(iso)} обратилась в ООН из-за угроз и давления со стороны {_name(dem)}. "
+                        "Требуется реакция международного сообщества.")
+    except Exception:
+        log.exception("Не удалось открыть голосование ООН")
 
 
 # ---------------------------------------------------------------- команда /bloc

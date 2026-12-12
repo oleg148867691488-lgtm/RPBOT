@@ -6,7 +6,8 @@ AGENCY.PY — собственное разведывательное агент
 • /hq — прокачка самого «здания»: Штаб (больше мест), Технический отдел (успех операций), Шифровальный отдел
   (меньше риск провала), Академия (дешевле обучение, сильнее кандидаты). Уровни постоянные — не слабеют.
 • /fire — уволить агента; /agents — вся агентура, штаб и счета.
-Платить можно только ЧИСТЫМИ деньгами (их добывают через /divert + /launder; новичку выдаётся стартовый бюджет).
+Расходы на агентов, обучение и штаб берутся из БЮДЖЕТА СТРАНЫ игрока (statebudget.py),
+а не из фиксированного стартового баланса. Личные «чистые» деньги — только добыча /launder.
 """
 
 import json
@@ -16,6 +17,7 @@ import time
 
 import database as db
 import ops
+import statebudget
 from llm import ask
 from textutils import esc, parse_json, shorten
 from tg import safe_reply
@@ -23,7 +25,6 @@ from worldbank import ISO_RU
 
 log = logging.getLogger(__name__)
 
-STARTER = 3_000_000.0
 POOL_TTL = 12 * 3600
 SKILLS = {"infiltration": "Внедрение", "stealth": "Скрытность", "analysis": "Аналитика", "finance": "Финансы", "tech": "Техника"}
 SHORT = {"infiltration": "Внедр.", "stealth": "Скрыт.", "analysis": "Аналит.", "finance": "Фин.", "tech": "Техн."}
@@ -131,16 +132,28 @@ async def write_bios(cands: list):
 
 # ---------------------------------------------------------------- деньги
 
-def _starter(uid: int) -> bool:
-    if db.get_setting(f"starter_{uid}"):
-        return False
-    db.add_funds(uid, "Бюджет разведки", 0.0, STARTER)
-    db.set_setting(f"starter_{uid}", "1")
-    return True
+# Расходы агентства идут из бюджета страны игрока (statebudget.py), а не из
+# фиксированного стартового баланса. Личные «чистые» деньги — только добыча /launder.
 
 
 async def clean_total(uid: int) -> float:
     return sum(r["clean"] for r in await db.arun(db.get_funds, uid))
+
+
+async def budget_total(uid: int) -> float:
+    return await statebudget.total(uid)
+
+
+async def budget_line(uid: int) -> str:
+    return await statebudget.line(uid)
+
+
+async def _pay_budget(uid: int, amount: float):
+    """Списать стоимость из бюджета страны. Возвращает сообщение об ошибке или None."""
+    ok, _iso, tr, err = await statebudget.pay(uid, amount)
+    if not ok:
+        return err or "В бюджете страны недостаточно средств."
+    return None
 
 
 def usd(x: float) -> str:
@@ -183,12 +196,12 @@ async def hire_command(update, context):
     msg, user = update.effective_message, update.effective_user
     if not await _private(update):
         return
-    starter = await db.arun(_starter, user.id)
     args = context.args or []
     hq, owned, cap = await _capacity(user.id)
     if args and args[0].lower() in ("new", "нов", "новые"):
-        if not await db.arun(db.spend_clean, user.id, 50_000):
-            await safe_reply(msg, "❌ Обновить список кандидатов стоит $50 000 чистыми — не хватает денег.")
+        err = await _pay_budget(user.id, 50_000)
+        if err:
+            await safe_reply(msg, "❌ " + err)
             return
         await db.arun(db.clear_candidates, user.id)
     pool = await db.arun(db.get_candidates, user.id, time.time() - POOL_TTL)
@@ -201,8 +214,9 @@ async def hire_command(update, context):
             await safe_reply(msg, f"❌ В агентстве нет мест ({owned}/{cap}). Прокачай штаб: <code>/hq</code> или уволи: <code>/fire</code>.")
             return
         c = pool[idx - 1]
-        if not await db.arun(db.spend_clean, user.id, c["price"]):
-            await safe_reply(msg, f"❌ Не хватает чистых денег: нужно {usd(c['price'])}, у тебя {usd(await clean_total(user.id))}.")
+        err = await _pay_budget(user.id, c["price"])
+        if err:
+            await safe_reply(msg, "❌ " + err)
             return
         rid = await db.arun(db.add_recruit, user.id, c["name"], c["bio"], c["skills"], c["loyalty"])
         await db.arun(db.delete_candidate, c["id"])
@@ -215,10 +229,10 @@ async def hire_command(update, context):
         await db.arun(db.clear_candidates, user.id)
         await db.arun(db.add_candidates, user.id, cands)
         pool = await db.arun(db.get_candidates, user.id, 0)
-    lines = ["🧑‍💼 <b>КАНДИДАТЫ</b>", f"💰 Чистые деньги: <b>{usd(await clean_total(user.id))}</b> · мест в агентстве: {owned}/{cap}"]
-    if starter:
-        lines.append(f"🎁 <i>Стартовый бюджет разведки: {usd(STARTER)} чистыми.</i>")
-    lines += ["", *[_card(c, i) for i, c in enumerate(pool, 1)], "",
+    lines = ["🧑‍💼 <b>КАНДИДАТЫ</b>",
+             f"{await budget_line(user.id)} · 💰 личные: <b>{usd(await clean_total(user.id))}</b> · мест: {owned}/{cap}"]
+    lines += ["<i>Нанять и обучить агента можно за счёт бюджета страны.</i>", "",
+              *[_card(c, i) for i, c in enumerate(pool, 1)], "",
               "Нанять: <code>/hire 2</code> · новый список ($50 000): <code>/hire new</code>"]
     await safe_reply(msg, "\n".join(lines))
 
@@ -244,19 +258,19 @@ async def train_command(update, context):
         return
     hq = await db.arun(db.get_hq, user.id)
     cost = int(100_000 * 1.6 ** sk[skill] * (1 - 0.1 * hq["academy"]) / 1000) * 1000
-    if not await db.arun(db.spend_clean, user.id, cost):
-        await safe_reply(msg, f"❌ Не хватает чистых денег: обучение стоит {usd(cost)}, у тебя {usd(await clean_total(user.id))}.")
+    err = await _pay_budget(user.id, cost)
+    if err:
+        await safe_reply(msg, "❌ " + err)
         return
     sk[skill] += 1
     await db.arun(db.set_agent_skills if kind == "A" else db.set_recruit_skills, rid, json.dumps(sk))
-    await safe_reply(msg, f"🎓 <b>{esc(row.get('name') or 'Агент')}</b>: «{SKILLS[skill]}» → <b>{sk[skill]}/{MAX_SKILL}</b> (−{usd(cost)})")
+    await safe_reply(msg, f"🎓 <b>{esc(row.get('name') or 'Агент')}</b>: «{SKILLS[skill]}» → <b>{sk[skill]}/{MAX_SKILL}</b> (−{usd(cost)} из бюджета)")
 
 
 async def hq_command(update, context):
     msg, user = update.effective_message, update.effective_user
     if not await _private(update):
         return
-    await db.arun(_starter, user.id)
     hq = await db.arun(db.get_hq, user.id)
     args = context.args or []
     if len(args) >= 2 and args[0].lower() in ("up", "upgrade", "улучшить", "прокачать"):
@@ -269,14 +283,15 @@ async def hq_command(update, context):
             await safe_reply(msg, "ℹ️ Это уже максимальный уровень.")
             return
         cost = int(HQ_TRACKS[track][1] * 1.9 ** lvl / 1000) * 1000
-        if not await db.arun(db.spend_clean, user.id, cost):
-            await safe_reply(msg, f"❌ Не хватает чистых денег: нужно {usd(cost)}, у тебя {usd(await clean_total(user.id))}.")
+        err = await _pay_budget(user.id, cost)
+        if err:
+            await safe_reply(msg, "❌ " + err)
             return
         await db.arun(db.set_hq_level, user.id, track, lvl + 1)
         hq[track] = lvl + 1
-        await safe_reply(msg, f"🏗 <b>{HQ_TRACKS[track][0]}</b> → уровень <b>{lvl + 1}/{MAX_LEVEL}</b> (−{usd(cost)})")
+        await safe_reply(msg, f"🏗 <b>{HQ_TRACKS[track][0]}</b> → уровень <b>{lvl + 1}/{MAX_LEVEL}</b> (−{usd(cost)} из бюджета)")
         return
-    lines = ["🏛 <b>ШТАБ АГЕНТСТВА</b>", f"💰 Чистые деньги: <b>{usd(await clean_total(user.id))}</b>", ""]
+    lines = ["🏛 <b>ШТАБ АГЕНТСТВА</b>", await budget_line(user.id), ""]
     for k, (title, base, eff) in HQ_TRACKS.items():
         lvl = hq[k]
         nxt = "макс." if lvl >= MAX_LEVEL else usd(int(base * 1.9 ** lvl / 1000) * 1000)
@@ -309,11 +324,11 @@ async def agents_command(update, context):
     msg, user = update.effective_message, update.effective_user
     if not await _private(update):
         return
-    await db.arun(_starter, user.id)
     hq, owned, cap = await _capacity(user.id)
     planted = [a for a in await db.arun(db.list_agents, user.id) if a["active"]]
     recruits = await db.arun(db.list_recruits, user.id)
-    lines = [f"🕴 <b>ТВОЁ АГЕНТСТВО</b> · мест {owned}/{cap} · 💰 {usd(await clean_total(user.id))}"]
+    lines = [f"🕴 <b>ТВОЁ АГЕНТСТВО</b> · мест {owned}/{cap}",
+             await budget_line(user.id) + f" · 💰 личные: {usd(await clean_total(user.id))}"]
     if planted:
         lines += ["", "<b>В правительствах:</b>"]
         for a in planted[:12]:
@@ -341,7 +356,7 @@ async def givefunds_command(update, context):
     args = context.args or []
     amount = ops.parse_budget(" ".join(args[1:])) if len(args) > 1 else 0
     if not args or not args[0].isdigit() or not amount:
-        await safe_reply(msg, "Используй: <code>/givefunds ID_игрока 5млн</code> — выдать чистые деньги разведки.")
+        await safe_reply(msg, "Используй: <code>/givefunds ID_игрока 5млн</code> — выдать личные чистые деньги (не бюджет страны).")
         return
     await db.arun(db.add_funds, int(args[0]), "Бюджет разведки", 0.0, float(amount))
-    await safe_reply(msg, f"✅ Игроку <code>{args[0]}</code> выдано {usd(amount)} чистыми.")
+    await safe_reply(msg, f"✅ Игроку <code>{args[0]}</code> выдано {usd(amount)} чистыми (личные средства).")

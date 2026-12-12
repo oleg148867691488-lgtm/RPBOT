@@ -116,7 +116,7 @@ async def train_menu(q, kind, rid):
             continue
         cost = int(100_000 * 1.6 ** sk[k] * (1 - 0.1 * hq["academy"]) / 1000) * 1000
         rows.append([B(f"{name} {sk[k]}→{sk[k] + 1} · {usd(cost)}", callback_data=f"ag:td:{kind}{rid}:{k}")])
-    await edit_html(q, hdr_agency("Чему учить?") + f"\n{esc(row.get('name') or 'Агент')} · 💰 {usd(await agency.clean_total(q.from_user.id))}",
+    await edit_html(q, hdr_agency("Чему учить?") + f"\n{esc(row.get('name') or 'Агент')} · {await agency.budget_line(q.from_user.id)}",
                     _kb(*rows, [B("◀️ Назад", callback_data=f"ag:c:{kind}{rid}")]))
 
 

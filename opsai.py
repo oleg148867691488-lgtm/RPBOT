@@ -684,6 +684,12 @@ async def execute_attack(bot, user, spec: dict, chat_id: int = None, thread_id: 
     if not posted and chat_id and not terror:
         await publish(bot, format_event(kind, [target], rp, head, body, market_line), chat_id, thread_id)
     if outcome not in ("foiled", "failed"):
+        try:
+            import un
+            await un.on_attack(bot, target, actor, f"Вооружённая акция против {esc(tn)}. ООН должна отреагировать.")
+        except Exception:
+            log.exception("Не удалось открыть голосование ООН по нападению")
+    if outcome not in ("foiled", "failed"):
         sponsor = res["revealed"] == "sponsor"
         schedule_followup("military" if strike else "terror" if terror else "attack",
                           [actor, target] if sponsor else [target], sev, revealed=sponsor)

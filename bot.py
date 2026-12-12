@@ -28,8 +28,10 @@ import database as db
 import events
 import agency
 import access
+import adminpanel
 import agencyui
 import ownerpanel
+import peace
 import anketa
 import blocs
 import warsim
@@ -118,6 +120,10 @@ async def post_init(app: Application):
         BotCommand("vs", "Сравнить две страны"),
         BotCommand("news", "Мировые новости"),
         BotCommand("market", "Биржа"),
+        BotCommand("economy", "Экономика страны и рейтинги"),
+        BotCommand("resource", "Ресурсы, цены и месторождения"),
+        BotCommand("project", "Оценка стоимости и срока проекта"),
+        BotCommand("un", "ООН: голосования и панель"),
         BotCommand("op", "Тайная операция"),
         BotCommand("spy", "Шпионаж: кража секретов"),
         BotCommand("intel", "Прокачать разведку страны"),
@@ -270,6 +276,10 @@ def main():
     app.add_handler(CommandHandler("news", gc.news_command))
     app.add_handler(CommandHandler("market", gc.market_command))
     app.add_handler(CommandHandler("tension", gc.tension_command))
+    app.add_handler(CommandHandler(["economy", "budget", "ekonomika"], gc.economy_command))
+    app.add_handler(CommandHandler(["resource", "resources"], gc.resource_command))
+    app.add_handler(CommandHandler(["project", "proekt"], gc.project_command))
+    app.add_handler(CommandHandler(["un", "oon"], gc.un_command))
     app.add_handler(CommandHandler("mycountry", gc.mycountry_command))
     app.add_handler(CommandHandler("myorg", players.myorg_command))
     app.add_handler(CommandHandler("myperson", persons.myperson_command))
@@ -278,6 +288,9 @@ def main():
     app.add_handler(CommandHandler("skills", persons.skills_command))
     app.add_handler(CommandHandler("learn", persons.learn_command))
     app.add_handler(CommandHandler("players", players.players_command))
+    app.add_handler(CommandHandler("player", adminpanel.player_command))
+    app.add_handler(CommandHandler(["promote", "povysit"], adminpanel.promote_command))
+    app.add_handler(CommandHandler(["demote", "ponizit"], adminpanel.demote_command))
     app.add_handler(CommandHandler("orgs", players.orgs_command))
     app.add_handler(CommandHandler("clearorg", players.clearorg_command))
     app.add_handler(CommandHandler("delorg", players.delorg_command))
@@ -321,6 +334,8 @@ def main():
     app.add_handler(CallbackQueryHandler(aiwars.callback, pattern=r"^aw:"))
     app.add_handler(CallbackQueryHandler(ownerpanel.callback, pattern=r"^ow:"))
     app.add_handler(CallbackQueryHandler(players.callback, pattern=r"^pl:"))
+    app.add_handler(CallbackQueryHandler(adminpanel.callback, pattern=r"^ap:"))
+    app.add_handler(CallbackQueryHandler(peace.callback, pattern=r"^pc:"))
     app.add_handler(CallbackQueryHandler(anketa.callback, pattern=r"^an:"))
     app.add_handler(CallbackQueryHandler(blocs.callback, pattern=r"^bl:"))
     app.add_handler(CallbackQueryHandler(persons.callback, pattern=r"^pd:"))

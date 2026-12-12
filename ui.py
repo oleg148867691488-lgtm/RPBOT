@@ -45,6 +45,9 @@ METRICS = {
     "n": ("SP.POP.TOTL", "people", "Население", "Население", "👥"),
     "a": ("MS.MIL.TOTL.P1", "people", "Численность армии", "Армия", "🪖"),
     "e": ("MS.MIL.XPND.CD", "usd", "Военные расходы", "Расходы", "💵"),
+    "d": ("RP.DEBT", "usd", "Госдолг", "Госдолг", "🧾"),
+    "r": ("RP.DEBT_PCT", "pct", "Госдолг к ВВП", "Долг/ВВП", "📉"),
+    "b": ("RP.BUDGET", "usd_signed", "Госбюджет за год", "Бюджет", "🏦"),
     "l": ("RP.LOSSES", "people", "Потери в войнах", "Потери", "⚔️"),
 }
 
@@ -96,7 +99,12 @@ async def home_screen(user):
     s = await db.arun(db.get_stats)
     rp = get_rp_datetime()
     owner = is_owner(user.id)
-    lines = [hdr("👑", "RP BOT AI · режим разработчика" if owner else "RP BOT AI", "полный доступ и настройки" if owner else "штаб мира"),
+    main_owner = auth.can_use_owner_panel(user.id)
+    lines = [hdr("👑",
+                 "RP BOT AI · режим разработчика" if main_owner else
+                 ("RP BOT AI · режим владельца" if owner else "RP BOT AI"),
+                 "полный доступ и настройки" if main_owner else
+                 ("доступ владельца ограничен" if owner else "штаб мира")),
              f"{greeting()}, <b>{esc(user.first_name or 'друг')}</b>!", ""]
     if rp["year"]:
         frac = 1 - (rp["days_to_new_year"] or 0) / 365
@@ -113,7 +121,8 @@ async def home_screen(user):
         [B("📰 Новости", callback_data="ui:nw:a:0"), B("📈 Биржа", callback_data="ui:mk")],
         [B("🌡 Напряжённость", callback_data="ui:tn"), B("🛡 Моя страна", callback_data="ui:mc")],
         [B("🕵️ Операции", callback_data="ui:op"), B("⚖️ Вердикт", callback_data="ui:vd")],
-        *([[B("👑 Панель разработчика", callback_data="ow:home")]] if owner else []),
+        *([[B("👑 Панель разработчика", callback_data="ow:home")]] if main_owner else []),
+        [B("🏛 Экономика", callback_data="ui:ec"), B("🇺🇳 ООН", callback_data="ui:un")],
         [B("🕴 Агентство", callback_data="ag:h"), B("📅 Время РП", callback_data="ui:rp")],
         [B("📖 Помощь", callback_data="ui:hp")],
     ]
@@ -123,17 +132,21 @@ async def home_screen(user):
 
 
 async def top_screen(m: str, n: int, y: int):
-    code, kind, label, short, emoji = METRICS[m]
     import ranking
+    import economy
+    code, kind, label, short, emoji = METRICS[m]
     rows, used = await ranking.build_top(code, y, n)
-    lines = [hdr("🏆", f"Топ-{n}: {label}", f"{used} год" + (f" (за {y} данных нет)" if used != y and code != ranking.LOSSES else "")), ""]
+    anchor = economy.anchor_year()
+    model_note = f" · РП-модель, база {anchor}" if code in economy.DYNAMIC_CODES else ""
+    lines = [hdr("🏆", f"Топ-{n}: {label}",
+                  f"{used} год" + (f" (за {y} данных нет)" if used != y and code != ranking.LOSSES else "") + model_note), ""]
     if rows:
-        mx = rows[0]["value"] or 1
+        mx = max((abs(r["value"]) for r in rows), default=1) or 1
         medals = ["🥇", "🥈", "🥉"]
         for i, r in enumerate(rows):
             medal = medals[i] if i < 3 else f"<b>{i + 1}.</b>"
             lines.append(f"{medal} {esc(r['name'])}{ranking.MARK[r['src']]}")
-            lines.append(f"      <code>{bar(r['value'] / mx, 8)}</code> {format_value(r['value'], kind)}")
+            lines.append(f"      <code>{bar(abs(r['value']) / mx, 8)}</code> {format_value(r['value'], kind)}")
         lines += ["", f"<i>{ranking.legend(rows)}</i>"]
     elif code == ranking.LOSSES:
         lines.append("📭 Пока нет вердиктов войн с потерями.")
@@ -148,7 +161,8 @@ async def top_screen(m: str, n: int, y: int):
                 B(f"‹ {max(1960, y - 1)}", callback_data=f"ui:top:{m}:{n}:{max(1960, y - 1)}"),
                 B(f"{min(cur, y + 1)} ›", callback_data=f"ui:top:{m}:{n}:{min(cur, y + 1)}"),
                 B(f"{min(cur, y + 5)} ⏩", callback_data=f"ui:top:{m}:{n}:{min(cur, y + 5)}")]
-    return "\n".join(lines), kb(metric_row[:3], metric_row[3:], count_row, year_row, HOME)
+    metric_rows = [metric_row[i:i + 3] for i in range(0, len(metric_row), 3)]
+    return "\n".join(lines), kb(*metric_rows, count_row, year_row, HOME)
 
 
 async def countries_screen(page: int):
@@ -232,6 +246,38 @@ async def verdict_screen(user):
     return text, kb(HOME)
 
 
+async def economy_screen(user):
+    import economy
+    iso = world.mycountry(user.id)
+    if not iso:
+        return ("🏛 <b>ЭКОНОМИКА</b>\n\nСначала выбери страну: <code>/mycountry Россия</code>\n"
+                "Потом здесь будут ВВП, место в мире, бюджет и госдолг.", kb(HOME))
+    year = get_rp_datetime().get("year") or datetime.now().year
+    text, data = await economy.panel(iso, year)
+    y = data.get("year", year) if data else year
+    rows = [
+        [B("🏆 Топ ВВП", callback_data=f"ui:top:g:10:{y}"), B("🪖 Топ армий", callback_data=f"ui:top:a:10:{y}")],
+        [B("🧾 Топ госдолга", callback_data=f"ui:top:d:10:{y}"), B("🏦 Топ бюджетов", callback_data=f"ui:top:b:10:{y}")],
+        [B("⛏ Ресурсы и цены", callback_data="ui:res")],
+        [B("🔄 Обновить", callback_data="ui:ec"), B("🏠 Меню", callback_data="ui:home")],
+    ]
+    return text, kb(*rows)
+
+
+async def resources_screen(user):
+    import resources
+    iso = world.mycountry(user.id)
+    if not iso:
+        return ("⛏ <b>РЕСУРСЫ</b>\n\nСначала выбери страну: <code>/mycountry Россия</code>", kb(HOME))
+    return resources.panel_text(iso), kb([B("⬅️ Экономика", callback_data="ui:ec"), B("🏠 Меню", callback_data="ui:home")])
+
+
+async def un_screen(user):
+    import un
+    iso = world.mycountry(user.id)
+    return un.panel_text(iso), kb([B("🔄 Обновить", callback_data="ui:un"), B("🏠 Меню", callback_data="ui:home")])
+
+
 def rp_screen():
     rp = get_rp_datetime()
     if not rp["year"]:
@@ -252,7 +298,7 @@ def rp_screen():
 
 async def admin_screen(user):
     s = await db.arun(db.get_stats)
-    role = "👑 Владелец" if is_owner(user.id) else "🛡 Админ"
+    role = auth.role_title(user.id)
     fc, _ = facts_target()
     wc, _ = world_target()
     text = (
@@ -264,23 +310,27 @@ async def admin_screen(user):
         [B("🏷 База по тегам", callback_data="ui:cs:0"), B("📊 Статистика", callback_data="ui:st")],
         [B("💾 Эта тема = факты", callback_data="ui:sf"), B("🌍 Эта тема = мировые", callback_data="ui:sw")],
         [B("📍 Где храним?", callback_data="ui:wh"), B("👥 Админы", callback_data="ui:ads")],
+        [B("🎖 Игроки: инфо и роли", callback_data="ap:l:0")],
         [B("🚪 Игроки (кик)", callback_data="pl:l:0")],
         [B("📥 Импорт", callback_data="ui:im"), B("📦 Экспорт", callback_data="ui:ex")],
         [B("🎲 События мира", callback_data="ui:ev"), B("📜 Журнал ГМ", callback_data="ui:ol")],
         [B("↩️ Откат новости", callback_data="ui:rb:0")],
         [B("🧹 Очистить мою историю", callback_data="ui:ch")],
     ]
-    if is_owner(user.id):
+    if auth.can_reset_world(user.id):
         rows.append([B("☢️ Опасная зона", callback_data="ui:dz")])
     rows.append(HOME)
     return text, kb(*rows)
 
 
 def admins_text() -> str:
-    owners = ", ".join(f"<code>{i}</code>" for i in sorted(C.OWNER_IDS)) or "—"
+    main = ", ".join(f"<code>{i}</code>" for i in sorted(C.OWNER_IDS) if auth.is_main_owner(i)) or "—"
+    limited = ", ".join(f"<code>{i}</code>" for i in sorted(C.OWNER_IDS) if auth.is_limited_owner(i)) or "—"
     staff = ", ".join(f"<code>{i}</code>" for i in auth.staff_list()) or "—"
-    return (f"👥 <b>АДМИНЫ БОТА</b>\n\n👑 Владельцы: {owners}\n🛡 Админы: {staff}\n\n"
-            "Добавить: <code>/addadmin ID</code> (владелец)\nУбрать: <code>/deladmin ID</code>")
+    return (f"👥 <b>АДМИНЫ БОТА</b>\n\n👑 Главный владелец: {main}\n"
+            f"🛡 Ограниченные владельцы: {limited}\n🛡 Админы: {staff}\n\n"
+            "Роли и статистика игроков: <code>/player</code> или 🎖 <b>Игроки: инфо и роли</b>.\n"
+            "Добавить: <code>/addadmin ID</code> (главный владелец)\nУбрать: <code>/deladmin ID</code>")
 
 
 IMPORT_TEXT = (
@@ -305,7 +355,7 @@ async def ui_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     p = (q.data or "").split(":")
     kind = p[1] if len(p) > 1 else "home"
     user = q.from_user
-    staff, owner = is_staff(user.id), is_owner(user.id)
+    staff = is_staff(user.id)
 
     toast = None
     if kind == "ci":
@@ -322,7 +372,7 @@ async def ui_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await q.answer(toast)
 
     staff_only = {"ad", "st", "wh", "sf", "sw", "ads", "ex", "im", "ch", "ft", "df", "dy", "ev", "evm", "evr", "evk", "evb", "evi", "ol", "rb", "rby", "rbn", "fb", "fby", "fbn", "rqa", "rqd", "rqn"}
-    if (kind in staff_only and not staff) or (kind in ("dz", "cy") and not owner):
+    if (kind in staff_only and not staff) or (kind in ("dz", "cy") and not auth.can_reset_world(user.id)):
         await edit_html(q, "❌ Доступ закрыт.", kb(HOME))
         return
 
@@ -330,6 +380,18 @@ async def ui_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if kind == "home":
         text, markup = await home_screen(user)
+        await edit_html(q, text, markup)
+
+    elif kind == "ec":
+        text, markup = await economy_screen(user)
+        await edit_html(q, text, markup)
+
+    elif kind == "res":
+        text, markup = await resources_screen(user)
+        await edit_html(q, text, markup)
+
+    elif kind == "un":
+        text, markup = await un_screen(user)
         await edit_html(q, text, markup)
 
     elif kind == "top":
@@ -687,10 +749,10 @@ async def vs_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 KIND_GROUPS = {
     "a": None,
-    "t": ["terror", "incident", "shock", "attack", "military", "war", "spy", "coup", "drills", "separatism", "embassy", "leak", "infra_hit", "blockade", "referendum", "history"],
+    "t": ["terror", "incident", "shock", "attack", "military", "war", "spy", "coup", "mutiny", "drills", "separatism", "embassy", "leak", "infra_hit", "blockade", "referendum", "history"],
     "e": ["market", "cyber", "strike", "trade_war", "disaster", "pandemic", "energy", "harvest", "recession", "industrial", "blackout", "deposit"],
     "s": ["protest", "propaganda", "death", "decree", "corruption", "election", "refugees", "crime"],
-    "p": ["diplomacy", "alliance", "discovery", "sport", "culture", "tech", "space", "boom", "aid", "holiday"],
+    "p": ["diplomacy", "alliance", "discovery", "sport", "culture", "tech", "space", "boom", "aid", "holiday", "un", "peace"],
 }
 
 
@@ -744,7 +806,8 @@ def market_screen(cat: str = "main"):
     lines.append("\n<i>Котировки живут сами и дёргаются от мировых событий. Металлы тянутся за фондовым рынком, газ и уголь за нефтью.</i>")
     tabs = [B(("• " if k == cat else "") + v[0], callback_data=f"ui:mk:{k}") for k, v in world.MARKET_CATS.items()]
     tabs.append(B(("• " if cat == "cur" else "") + "🪙 Валюты", callback_data="ui:mk:cur"))
-    return "\n".join(lines), kb(tabs[:2], tabs[2:4], [tabs[4]], [B("🔄 Обновить", callback_data=f"ui:mk:{cat}")], HOME)
+    rows = [tabs[i:i + 2] for i in range(0, len(tabs), 2)]
+    return "\n".join(lines), kb(*rows, [B("🔄 Обновить", callback_data=f"ui:mk:{cat}")], HOME)
 
 
 def tension_screen():
@@ -830,9 +893,55 @@ async def country_screen(user):
     tens = world.tension().get(iso, 0.0)
     acts = await db.arun(db.get_player_actions, iso, 3)
     caps = world.CAPS
+    prof = world._load("profiles", {}).get(iso) or {}
+    f = prof.get("f") if prof.get("kind") == "country" else {}
+
+    def pv(key, default="—"):
+        v = (f or {}).get(key)
+        return str(v).strip() if v and str(v).strip() not in ("", "-", "—", "–") else default
+
+    try:
+        stab = int((await db.arun(db.get_state, iso)).get("stability", 60))
+    except Exception:
+        stab = 60
+    currency = "—"
+    try:
+        import currencies
+        cur = next((c for c in currencies.load().values() if c.get("iso") == iso), None)
+        if cur:
+            currency = f"{esc(cur.get('code') or '?')} · 1 $ = <b>{cur['rate']:.3f}</b> · 🥇 {cur['gold']:.0f} т"
+        elif iso == "USA":
+            currency = "USD — базовая валюта мира ($1)"
+        else:
+            asset = world.CURRENCY_OF.get(iso)
+            if asset:
+                currency = f"{world.ASSETS[asset][0]}: {world.fmt_price(asset, world.market()['v'].get(asset, world.ASSETS[asset][1]))}"
+            else:
+                currency = "своя валюта не введена"
+    except Exception:
+        pass
+    try:
+        import society
+        soc = society.get(iso)
+    except Exception:
+        soc = {"mobilization": 0, "migration": 0, "laws": []}
     rows = [("👑 Охрана высших лиц", "top"), ("🏛 Охрана чиновников", "gov"), ("👥 Охрана прочих", "civil"),
             ("🕵️ Разведка", "intel")]
+    march = (world._load("army_march", {}) or {}).get(iso, {}) or {}
     lines = [hdr("🛡", f"Моя страна: {ISO_RU.get(iso, iso)}"), "",
+             f"👤 <b>Президент:</b> {esc(pv('president'))}",
+             f"🤝 <b>Зам:</b> {esc(pv('vice_president'))}",
+             f"🏛 <b>Идеология:</b> {esc(pv('ideology'))}",
+             f"📊 <b>Стабильность:</b> <code>{bar(stab / 100)}</code> {stab}/100",
+             *([f"⚠️ <b>Мятеж:</b> части идут на <b>{esc(march.get('capital') or 'столицу')}</b> · "
+                f"{int(march.get('progress') or 0)}%"] if march else []),
+             f"🪖 <b>Военнообязанность:</b> {esc(pv('conscription'))}",
+             f"💱 <b>Курс:</b> {currency}",
+             f"🏥 <b>Медицина (% ВВП):</b> {esc(pv('healthcare'))}  ·  🎓 <b>Образование (% ВВП):</b> {esc(pv('education'))}",
+             f"⚔️ <b>Военные расходы (% ВВП):</b> {esc(pv('military_pct'))}",
+             f"🪖 <b>Мобилизация:</b> {soc['mobilization'] * 100:.0f}%  ·  🧳 <b>Миграция:</b> {soc['migration'] * 100:.1f}%",
+             *([f"📜 <b>Законы:</b> {esc('; '.join(soc['laws'][-3:]))}"] if soc.get("laws") else []),
+             "",
              f"🏳️ Базовая защита (задаёт ГМ): <b>{world.security(iso)}</b>/100  ·  общее усиление: <b>{st['sec']:+.0f}</b>",
              f"🌡 Напряжённость: <code>{bar(tens / 100)}</code> {tens:.0f}/100", ""]
     for label, k in rows:
@@ -840,8 +949,8 @@ async def country_screen(user):
         lines.append(f"{label}{extra}\n      <code>{bar(st[k] / caps[k][1], 10)}</code> {st[k]:.0f}/{caps[k][1]:.0f}")
     if acts:
         lines += ["", "📜 <b>Последние решения:</b>"] + [f"▪️ {esc(shorten(a['summary'] or '', 100))}" for a in acts]
-    lines += ["", "<i>Усилить охрану: <code>/action усилил охрану президента</code>. Прокачать разведку: "
-                  "<code>/intel 300к</code>. Усиления слабеют со временем.</i>"]
+    lines += ["", "<i>Экономика, бюджет и госдолг: <code>/economy</code>. Усилить охрану: <code>/action</code>. "
+                  "Прокачать разведку: <code>/intel 300к</code>.</i>"]
     return "\n".join(lines), kb([B("🔄 Обновить", callback_data="ui:mc")], HOME)
 
 

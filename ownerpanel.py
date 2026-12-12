@@ -1,5 +1,5 @@
 """
-OWNERPANEL.PY — «элитная» панель разработчика: только для владельцев, с другим видом и всеми настройками на кнопках.
+OWNERPANEL.PY — «элитная» панель разработчика: только для главного владельца (MAIN_OWNER_ID).
 Показывает состояние мира и бота, переключает режимы одним нажатием (события, войны ИИ, история, фото, доступ, автосекретность)
 и умеет сбросить мир (факты, страны игроков, войны) с двойным подтверждением.
 """
@@ -13,7 +13,7 @@ import config as C
 import currencies
 import database as db
 import world
-from auth import is_owner
+from auth import can_use_owner_panel
 from style import dev_line
 from tg import edit_html
 from textutils import esc
@@ -96,8 +96,8 @@ def _confirm(step: int):
 
 async def callback(update, context):
     q = update.callback_query
-    if not is_owner(q.from_user.id):
-        await q.answer("Панель только для разработчика.", show_alert=True)
+    if not can_use_owner_panel(q.from_user.id):
+        await q.answer("Панель только для главного владельца.", show_alert=True)
         return
     await q.answer()
     p = q.data.split(":")

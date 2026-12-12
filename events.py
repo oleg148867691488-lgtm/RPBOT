@@ -24,6 +24,7 @@ import config as C
 import aiwars
 import currencies
 import marketfx
+import resources
 import wikiphoto
 import database as db
 import world
@@ -83,6 +84,9 @@ EVENTS = {
     "coup": dict(emoji="🪖", name="Переворот", weight=0.25, sev=(3, 5), two=False, tension=25, shocks={"gold": .02, "stocks": -.03},
                 brief="попытка государственного переворота или военного мятежа против правительства (успех, провал или подавление — "
                       "на усмотрение); без главы государства по имени и без описания насилия"),
+    "mutiny": dict(emoji="🪖", name="Мятеж", weight=0.12, sev=(3, 5), two=False, tension=30, shocks={"gold": .03, "stocks": -.04},
+                   brief="военный мятеж: части или ЧВК самовольно уходят с фронта и идут на столицу; "
+                         "назови столицу и фронт, покажи реакцию власти и армии; без реальных имён и без описания насилия"),
 
     # ---- новые виды событий ----
     "sport": dict(emoji="🏆", name="Спорт", weight=3, sev=(1, 2), two=False, tension=-2, shocks={},
@@ -142,6 +146,8 @@ EVENTS = {
 EMOJI = {k: v["emoji"] for k, v in EVENTS.items()}
 EMOJI["attack"] = "🎯"
 EMOJI["decree"] = "🏛"
+EMOJI["un"] = "🇺🇳"
+EMOJI["peace"] = "🕊"
 EMOJI["military"] = "🚀"
 EMOJI["war"] = "⚔️"
 EMOJI["spy"] = "🕶"
@@ -155,7 +161,8 @@ ALIASES = {
     "открыти": "discovery", "месторожден": "discovery", "выбор": "election", "референдум": "election",
     "коррупц": "corruption", "взятк": "corruption", "торгов": "trade_war", "тариф": "trade_war", "эмбарго": "trade_war", "блокад": "blockade", "санкци": "trade_war",
     "стихи": "disaster", "катастроф": "disaster", "землетряс": "disaster", "наводнен": "disaster", "ураган": "disaster",
-    "эпидеми": "pandemic", "пандеми": "pandemic", "болезн": "pandemic", "переворот": "coup", "путч": "coup", "мятеж": "coup",
+    "эпидеми": "pandemic", "пандеми": "pandemic", "болезн": "pandemic", "переворот": "coup", "путч": "coup", "мятеж": "mutiny",
+    "чвк": "mutiny", "вагнер": "mutiny", "поход на": "mutiny", "марш на": "mutiny", "с фронта": "mutiny",
     "спорт": "sport", "чемпионат": "sport", "олимпиад": "sport", "матч": "sport", "культур": "culture", "фестиваль": "culture",
     "премьер": "culture", "выставк": "culture", "технолог": "tech", "изобретен": "tech", "космос": "space", "спутник": "space",
     "ракет": "space", "энергет": "energy", "нефтепровод": "energy", "газопровод": "energy", "беженц": "refugees", "миграц": "refugees",
@@ -239,6 +246,27 @@ def _pick(pool: list, t: dict, exclude=()) -> str:
                                           (boost if c in _PLAYED else 1.0) for c in items])[0]
 
 
+async def _pick_focus(pool: list, t: dict) -> str:
+    """Выбор страны для события с учётом низкой стабильности: нестабильные страны чаще попадают в новости."""
+    if not pool:
+        return ""
+    try:
+        states = {r["country"]: int(r.get("stability", 60)) for r in await db.arun(db.all_states)}
+    except Exception:
+        states = {}
+    items = list(pool)
+    n_pl = sum(1 for c in items if c in _PLAYED)
+    n_ex = len(items) - n_pl
+    boost = max(3.0, 1.5 * n_ex / max(1, n_pl)) if n_pl and n_ex else 1.0
+    weights = []
+    for c in items:
+        stab = states.get(c, 60)
+        w = (1 + t.get(c, 0) / 25) * (3 if world.at_war(c) else 1) * (boost if c in _PLAYED else 1.0)
+        w *= 1 + max(0, (60 - stab) / 10) * 0.8
+        weights.append(w)
+    return random.choices(items, weights=weights)[0]
+
+
 def _market_shock(iso: str, sev: int):
     asset = world.CURRENCY_OF.get(iso)
     if asset is None or not world.asset_active(asset):
@@ -250,6 +278,111 @@ def _market_shock(iso: str, sev: int):
 
 def _name(iso: str) -> str:
     return ISO_RU.get(iso, iso)
+
+
+def capital_of(iso: str) -> str:
+    """Столица из анкеты или справочника; Москва, Берлин и т. п. — для новости о марше."""
+    try:
+        prof = world._load("profiles", {}).get(iso) or {}
+        f = prof.get("f") if prof.get("kind") == "country" else {}
+        cap = str((f or {}).get("capital") or "").strip()
+        if cap and cap not in ("-", "—", "–"):
+            return cap
+    except Exception:
+        pass
+    try:
+        import wikiphoto
+        return (wikiphoto.CAPITALS.get(iso) or "столица")
+    except Exception:
+        return "столица"
+
+
+async def stability_of(iso: str) -> int:
+    try:
+        return int((await db.arun(db.get_state, iso)).get("stability", 60))
+    except Exception:
+        return 60
+
+
+MARCH_KEY = "army_march"
+
+
+def march_of(iso: str) -> dict:
+    return (world._load(MARCH_KEY, {}) or {}).get(iso, {}) or {}
+
+
+def _start_march(iso: str, sev: int, capital: str = ""):
+    """Поставить в очередь поход частей с фронта на столицу. Вызывать через db.arun."""
+    d = world._load(MARCH_KEY, {}) or {}
+    if not iso or iso in d:
+        return d.get(iso, {})
+    try:
+        fronts = db.war_front_for(iso)
+    except Exception:
+        fronts = []
+    if not fronts:
+        return {}
+    front = shorten(str(fronts[0].get("front") or "фронт"), 180)
+    cap = capital or capital_of(iso)
+    rec = {"iso": iso, "capital": cap, "front": front, "troops": 5000 + 10000 * max(1, min(5, sev)),
+           "started": time.time(), "travel_hours": 2.0 + max(1, min(5, sev)) * 0.7, "progress": 0,
+           "stage": "части снимаются с фронта"}
+    try:                                                    # часть войск действительно уходит с фронта
+        pair = fronts[0]
+        wid = db.war_get_or_create(pair["a"], pair["b"])
+        w = db.war_get(wid)
+        if w:
+            fnum = json.loads(w["fnum"] or "{}")
+            side = "A" if w["a"] == iso else "B"
+            old = float(fnum.get(side) or 0)
+            if old:
+                fnum[side] = max(0.0, old - rec["troops"])
+                db.war_set_fnum(wid, json.dumps(fnum))
+    except Exception:
+        log.exception("Не удалось снять войска с фронта для мятежа")
+    d[iso] = rec
+    db.set_setting(MARCH_KEY, json.dumps(d, ensure_ascii=False))
+    return rec
+
+
+async def march_tick(bot):
+    """Движение мятежных частей к столице: через несколько часов — подход и политический кризис."""
+    d = world._load(MARCH_KEY, {}) or {}
+    if not d:
+        return
+    now, changed, done = time.time(), False, []
+    for iso, m in list(d.items()):
+        travel = max(0.5, float(m.get("travel_hours") or 3))
+        pct = min(100, int(max(0.0, now - float(m.get("started") or now)) / travel * 100))
+        if pct >= 100:
+            done.append((iso, m))
+            d.pop(iso, None)
+        else:
+            m["progress"] = pct
+            m["stage"] = "выдвижение к столице" if pct < 60 else "подход к столице"
+        changed = True
+    if changed:
+        await db.arun(db.set_setting, MARCH_KEY, json.dumps(d, ensure_ascii=False))
+    for iso, m in done:
+        try:
+            await db.arun(db.bump_state, iso, -25, 0, 0)
+            async with world.state_lock:
+                cs = world.cstate(iso)
+                cs["sec"] = max(world.CAPS["sec"][0], cs["sec"] - 15)
+                cs["gov"] = max(world.CAPS["gov"][0], cs["gov"] - 10)
+                await db.arun(world.save_cstate, iso, cs)
+        except Exception:
+            log.exception("Не удалось применить последствия мятежа")
+        head = f"Мятежные части подошли к столице {m.get('capital') or _name(iso)}"
+        body = (f"С фронта ушли части; командование заявляет о неподчинении. "
+                f"В {m.get('capital') or 'столице'} введены усиленные меры, положение правительства остаётся неустойчивым.")
+        try:
+            rp = get_rp_datetime()
+            await db.arun(db.add_world_event, "mutiny", iso, 5, f"{head}\n{body}", rp.get("year"), None)
+            await db.arun(db.add_fact, f"world_{_name(iso).lower()}", f"{head}. {body}", 0, "rp_events", rp.get("year"))
+            await publish(bot, format_event("mutiny", [iso], rp, head, body))
+        except Exception:
+            log.exception("Не удалось опубликовать подход мятежных частей")
 
 
 async def build_context(iso: str, big: bool = False) -> str:
@@ -279,7 +412,12 @@ _assess_cache: dict = {}
 FORMATS = ["сухая сводка агентства", "репортаж с места событий", "короткая срочная новость",
            "заметка с комментарием вымышленного эксперта", "аналитическая заметка", "сообщение пресс-службы и реакция"]
 EFFECTS = {"protest": {"sec": -3}, "strike": {"sec": -2}, "cyber": {"intel": -2}, "terror": {"sec": -2},
-           "coup": {"sec": -8, "gov": -6}, "corruption": {"gov": -3}, "pandemic": {"sec": -2}, "disaster": {"sec": -1}}
+           "coup": {"sec": -8, "gov": -6}, "mutiny": {"sec": -12, "gov": -10},
+           "corruption": {"gov": -3}, "pandemic": {"sec": -2}, "disaster": {"sec": -1}}
+# как событие меняет реальную стабильность страны (db.country_state); протесты и мятежи бьют по ней сильнее
+STABILITY_EFFECTS = {"protest": -4, "strike": -3, "coup": -15, "mutiny": -20, "separatism": -6,
+                     "corruption": -2, "recession": -3, "disaster": -2, "pandemic": -2,
+                     "diplomacy": 2, "election": 2, "boom": 3, "holiday": 1}
 ASSESS_SYSTEM = (
     "Ты — аналитик РП-игры. По фактам оцени социальную обстановку в стране и верни ТОЛЬКО JSON: "
     '{"stability": 0-100 (100 — полное спокойствие), "grievances": ["до 3 коротких причин недовольства, ТОЛЬКО если они '
@@ -290,21 +428,32 @@ ASSESS_SYSTEM = (
 
 
 async def assess_country(iso: str) -> dict:
-    """Оценка обстановки в стране по фактам (кэш 20 минут): события должны вытекать из реального положения дел."""
+    """Оценка обстановки в стране по фактам (кэш 20 минут). Реальная стабильность из БД важнее оценки ИИ."""
+    actual = await stability_of(iso)
     c = _assess_cache.get(iso)
     if c and time.time() - c[0] < 1200:
-        return c[1]
+        res = dict(c[1])
+        if actual < 50:
+            res["stability"] = min(int(res.get("stability", 60)), actual)
+        if actual <= 45:
+            res["protest"] = res["strike"] = True
+        res["actual_stability"] = actual
+        return res
     ctx = await build_context(iso, big=True)
     raw = await ask("summary", [{"role": "system", "content": ASSESS_SYSTEM},
-                                {"role": "user", "content": f"Страна: {_name(iso)}.\nФакты:\n{ctx}"}], temperature=0.2)
+                                {"role": "user", "content": f"Страна: {_name(iso)}. Фактическая стабильность: {actual}/100.\nФакты:\n{ctx}"}], temperature=0.2)
     d = parse_json(raw) or {}
     try:
         stab = max(0, min(100, int(float(d.get("stability", 60)))))
     except (TypeError, ValueError):
         stab = 60
+    if actual < 50:
+        stab = min(stab, actual)
     g = d.get("grievances")
-    res = {"stability": stab, "grievances": [shorten(str(x), 80) for x in g][:3] if isinstance(g, list) else [],
+    res = {"stability": stab, "actual_stability": actual, "grievances": [shorten(str(x), 80) for x in g][:3] if isinstance(g, list) else [],
            "protest": bool(d.get("protest_plausible", True)), "strike": bool(d.get("strike_plausible", True))}
+    if actual <= 45:
+        res["protest"] = res["strike"] = True
     _assess_cache[iso] = (time.time(), res)
     return res
 
@@ -352,7 +501,7 @@ async def generate_text(ev: dict, kind: str, isos: list, sev: int, rp_year, extr
     who = isos[0] if len(isos) == 1 else f"{isos[0]} → {isos[1]}"
     user = (f"Тип события: {ev['brief']}.\nСтрана: {who}.\nМасштаб: {sev} из 5.\n{extra}\n"
             f"КОНТЕКСТ МИРА (событие должно ему СООТВЕТСТВОВАТЬ и вытекать из него, не противоречь ему):\n{ctx}\n"
-            f"Оценка обстановки: стабильность {a['stability']}/100"
+            f"Оценка обстановки: стабильность {a['stability']}/100 (фактическая {a.get('actual_stability', a['stability'])}/100)"
             + (f"; причины недовольства по фактам: {'; '.join(a['grievances'])}" if a["grievances"] else "; поводов для недовольства по фактам нет")
             + ".\nПричина события должна вытекать из фактов выше; ничего не выдумывай вопреки им. "
             "Выбери правдоподобное место (город/регион) внутри страны. "
@@ -475,10 +624,18 @@ def _persist(kind, iso, sev, text, rp_year, fact_tag, fact_text, m, t, cs=None, 
     """Выполняется в потоке БД: событие, мировой факт, биржа и напряжённость."""
     db.add_world_event(kind, iso, sev, text, rp_year, effects)
     db.add_fact(fact_tag, fact_text, 0, "rp_events", rp_year)
+    ds = STABILITY_EFFECTS.get(kind, 0)
+    if ds:
+        db.bump_state(iso, ds, 0, 0)
     world.save_market(m)
     world.save_tension(t)
     if cs is not None:
         world.save_cstate(iso, cs)
+    try:
+        import economy
+        economy.invalidate()
+    except Exception:
+        pass
 
 
 async def create_event(bot, kind: str = None, isos: list = None, announce: bool = True, idea: str = ""):
@@ -489,12 +646,32 @@ async def create_event(bot, kind: str = None, isos: list = None, announce: bool 
     if not forced and idea:
         kind = guess_kind(idea) or await understand_idea(idea)
         forced = True
-    at_war = bool(world.wars())
-    boost = {"terror": 3.0, "propaganda": 2.0, "cyber": 2.0, "incident": 2.0, "protest": 1.5} if at_war else {}
-    kind = kind if kind in EVENTS else random.choices(
-        list(EVENTS), weights=[EVENTS[k]["weight"] * boost.get(k, 1.0) for k in EVENTS])[0]
-    ev = EVENTS[kind]
     pool = await event_countries()
+    base_t = world.tension()
+    focus = (isos[0] if isos else (await _pick_focus(pool, base_t) if pool else None))
+    stab = await stability_of(focus) if focus else 60
+    at_war = bool(world.wars())
+    boost = {"terror": 3.0, "propaganda": 2.0, "cyber": 2.0, "incident": 2.0, "protest": 1.5,
+             "mutiny": 2.0} if at_war else {}
+    if not forced:
+        weights = []
+        for k, spec in EVENTS.items():
+            w = spec["weight"] * boost.get(k, 1.0)
+            if focus:
+                if k in ("protest", "strike"):
+                    w *= 1 + max(0.0, (60 - stab) / 10) * 2       # при стабильности 20 — почти в 9 раз чаще
+                elif k == "coup" and stab < 45:
+                    w *= 1 + max(0.0, (45 - stab) / 10) * 2
+                elif k == "mutiny":
+                    if not world.at_war(focus) or stab >= 50:
+                        w = 0
+                    else:
+                        w = max(w, 0.15) * (1 + max(0.0, (50 - stab) / 10) * 3)
+            weights.append(w)
+        kind = random.choices(list(EVENTS), weights=weights)[0]
+    ev = EVENTS[kind]
+    if not forced and focus and not isos:
+        isos = [focus]
 
     if not forced and kind in ("protest", "strike"):       # митинги и забастовки — только если обстановка к этому ведёт
         isos = [i for i in (isos or []) if i][:2]
@@ -521,11 +698,19 @@ async def create_event(bot, kind: str = None, isos: list = None, announce: bool 
         rp = get_rp_datetime()
 
         shocks, extra, market_line = dict(ev["shocks"] or {}), "", ""
+        march_cap = ""
         if kind == "market":
             asset, move = _market_shock(isos[0], sev)
             shocks = {asset: move}
             name = world.ASSETS[asset][0]
             extra = f"Факт рынка: {name} {'вырос' if move > 0 else 'упал'} примерно на {abs(move) * 100:.0f}% за сутки."
+        if kind == "mutiny" and isos:
+            march_cap = capital_of(isos[0])
+            fronts = await db.arun(db.war_front_for, isos[0])
+            front = shorten(str(fronts[0].get("front") or "фронт"), 220) if fronts else "фронт"
+            extra = (extra + "\n" if extra else "") + (
+                f"Столица страны: {march_cap}. Части с фронта ({front}) самовольно уходят с позиций и идут на столицу. "
+                "Покажи расстояние/марш, реакцию власти, армии и населения.")
         scaled = {k: v * sev / 3 for k, v in shocks.items() if world.asset_active(k)}
         explicit = {a: v for a, v in marketfx.explicit_from_text(idea or "").items() if world.asset_active(a)}
         if explicit:                                         # админ написал цифру («нефть +50%») — применяем её точно, случайные шоки отбрасываем
@@ -541,6 +726,37 @@ async def create_event(bot, kind: str = None, isos: list = None, announce: bool 
     head, body = split_headline(text)
     if not body:
         head, body = ev["name"], head
+
+    res_note = None
+    currency_code, currency_note = "", ""
+    march_note = ""
+    if kind == "mutiny" and isos:
+        try:
+            rec = await db.arun(_start_march, isos[0], sev, march_cap)
+            if rec:
+                march_note = f"<i>⚠️ Мятеж: части с фронта идут на {esc(march_cap or rec.get('capital') or 'столицу')}.</i>"
+        except Exception:
+            log.exception("Не удалось начать марш мятежных частей")
+    if kind == "discovery" and isos:
+        try:
+            found = await db.arun(resources.discover_from_text, isos[0], f"{head} {body}", sev)
+            if found:
+                res_note = f"<i>⛏ {esc(resources.project_line(found))}</i>"
+        except Exception:
+            log.exception("Не удалось создать месторождение из события")
+    if isos:
+        try:
+            import society
+            await db.arun(society.observe, isos[0], f"{head} {body}")
+        except Exception:
+            log.exception("Не удалось обновить законы/мобилизацию из события")
+        try:
+            rec = await db.arun(currencies.observe, isos[0], f"{head} {body}", 0, "event", rp.get("year"))
+            if rec:
+                currency_code = rec.get("code") or ""
+                currency_note = f"<i>💱 Новая валюта: <b>{esc(rec.get('code') or '')}</b> — {esc(rec.get('name') or '')}</i>"
+        except Exception:
+            log.exception("Не удалось добавить валюту из события")
 
     async with world.state_lock:
         t = world.tension()
@@ -573,10 +789,16 @@ async def create_event(bot, kind: str = None, isos: list = None, announce: bool 
         bits += [f"🕵️ разведка {v:+.0f}" for k2, v in applied.items() if k2 == "intel" and round(v)]
         if bits:
             market_line = (market_line + "\n" if market_line else "") + "<i>⚙️ Последствия: " + " · ".join(esc(x) for x in bits) + "</i>"
+        if res_note:
+            market_line = (market_line + "\n" if market_line else "") + res_note
+        if currency_note:
+            market_line = (market_line + "\n" if market_line else "") + currency_note
+        if march_note:
+            market_line = (market_line + "\n" if market_line else "") + march_note
         full = f"{head}\n{body}"
         await db.arun(_persist, kind, isos[0], sev, full, rp.get("year"),
                       f"world_{_name(isos[0]).lower()}", shorten(f"{head}. {body}", 600), m, t, cs,
-                      world.effects_json(t0, t, scaled, {isos[0]: applied}))
+                      world.effects_json(t0, t, scaled, {isos[0]: applied}, currency_code))
         await db.arun(currencies.react_all, {i: t.get(i, 0.0) - t0.get(i, 0.0) for i in isos})   # валюта страны реагирует на событие
         if kind == "alliance" and len(isos) == 2:
             await db.arun(aiwars.add_alliance, isos[0], isos[1])        # союз из новости учитывается в войнах
@@ -646,6 +868,10 @@ async def tick(bot):
     async with world.state_lock:
         m = world.market()
         world.tick_market(m)
+        try:
+            resources.apply_market(m)                       # фикс. цены гегемонов тянут мировой рынок
+        except Exception:
+            log.exception("Не удалось применить ресурсные цены")
         t = world.tension()
         world.decay(t)
         cs = world.cstate_all()
@@ -666,6 +892,20 @@ async def tick(bot):
         await history.tick(bot)                             # очень крупные исторические события, если для них созрел мир
     except Exception:
         log.exception("Тик исторических событий не удался")
+    try:
+        import un
+        await un.tick(bot)                                  # закрытие голосований ООН
+    except Exception:
+        log.exception("Тик ООН не удался")
+    try:
+        import peace
+        await peace.tick(bot)                               # просроченные запросы мира
+    except Exception:
+        log.exception("Тик запросов мира не удался")
+    try:
+        await march_tick(bot)                               # мятежные части идут к столице
+    except Exception:
+        log.exception("Тик мятежа не удался")
     mode = db.get_setting("events_mode", "off")
     cap = PER_DAY.get(mode, 0)
     # сколько автособытий уже вышло за последние сутки (вместе с последствиями) — лимит режима не превышается

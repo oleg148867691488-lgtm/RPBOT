@@ -1,0 +1,186 @@
+"""
+PROJECTS.PY — оценка больших проектов страны (космос, ядерная программа, авиация и т.п.).
+
+Бот определяет тип проекта по словам, смотрит опыт страны (известные программы + факты),
+ВВП, напряжённость и войны, затем выдаёт ориентировочную цену и срок. Если у страны уже
+есть такая программа (например, космос у России), проект дешевле и быстрее.
+"""
+import logging
+import re
+
+import database as db
+import economy
+import world
+from textutils import esc, shorten
+from worldbank import ISO_RU
+
+log = logging.getLogger(__name__)
+
+# домен: (название, базовые $, базовые годы, ключевые слова, эталонный опыт стран 0..5)
+DOMAINS = {
+    "space": ("Космическая программа", 38_000_000_000, 8,
+              r"косм|спутник|орбитал|ракет[аы]?[- ]?носител|космодром|лун[аы]|марс|space",
+              {"RUS": 5, "USA": 5, "CHN": 4, "FRA": 3, "JPN": 3, "IND": 3, "UKR": 2,
+               "DEU": 2, "GBR": 2, "ISR": 2, "KOR": 2, "PRK": 1, "IRN": 1}),
+    "nuclear": ("Ядерная программа", 22_000_000_000, 7,
+                r"ядерн|атомн|обогащ|реактор|уран|плутон|nuclear",
+                {"USA": 5, "RUS": 5, "CHN": 4, "FRA": 4, "GBR": 4, "IND": 3, "PAK": 3,
+                 "ISR": 3, "PRK": 3, "IRN": 2}),
+    "missile": ("Ракетная программа", 12_000_000_000, 5,
+                r"ракет|баллистич|гиперзвук|крылат[аы]|missile",
+                {"RUS": 5, "USA": 5, "CHN": 5, "FRA": 3, "GBR": 3, "IND": 3, "PRK": 3,
+                 "IRN": 3, "ISR": 3, "PAK": 2, "KOR": 2}),
+    "aviation": ("Авиационная программа", 9_000_000_000, 5,
+                 r"авиалайнер|самолет|самолёт|истребител|авиац|вертолет|вертолёт|aviation",
+                 {"USA": 5, "RUS": 4, "FRA": 4, "CHN": 4, "GBR": 3, "DEU": 3, "JPN": 3,
+                  "BRA": 2, "CAN": 2, "ITA": 2}),
+    "shipbuilding": ("Судостроительная программа", 8_000_000_000, 4,
+                     r"авианосец|подводн|корабл|судостро|флот|ship",
+                     {"CHN": 5, "KOR": 5, "JPN": 4, "USA": 4, "RUS": 3, "FRA": 3,
+                      "GBR": 3, "IND": 2, "ITA": 2}),
+    "cyber": ("Кибер/ИТ-программа", 2_500_000_000, 3,
+              r"кибер|искусственн\w+ интеллект|\bии\b|суперкомпьютер|программн|cyber",
+              {"USA": 5, "CHN": 4, "RUS": 4, "ISR": 3, "GBR": 3, "KOR": 3, "IND": 3,
+               "DEU": 2, "JPN": 2}),
+    "medicine": ("Медицинская программа", 2_000_000_000, 4,
+                 r"вакцин|лекарств|медицин|фарма|госпитал|medicine",
+                 {"USA": 5, "CHE": 4, "DEU": 4, "GBR": 4, "CHN": 3, "FRA": 3, "JPN": 3,
+                  "RUS": 2, "IND": 2}),
+    "energy": ("Энергетическая программа", 7_000_000_000, 4,
+               r"электростанц|аэс|гэс|тэс|энергет|нефтеперераб|газопровод|energy",
+               {"CHN": 5, "USA": 4, "RUS": 4, "FRA": 4, "DEU": 3, "JPN": 3, "IND": 3}),
+    "industry": ("Промышленная программа", 4_000_000_000, 3,
+                 r"завод|промышленн|машиностро|металлург|комбинат|производств",
+                 {"CHN": 5, "USA": 4, "DEU": 4, "JPN": 4, "KOR": 3, "RUS": 3, "IND": 3}),
+    "infrastructure": ("Инфраструктурный проект", 3_500_000_000, 3,
+                       r"железн|дорог|мост|порт|тоннел|метро|инфраструктур",
+                       {"CHN": 5, "USA": 3, "JPN": 4, "DEU": 3, "FRA": 3, "RUS": 2, "IND": 2}),
+}
+PROJECT_RE = re.compile("|".join(v[3] for v in DOMAINS.values()), re.I)
+INTENT_RE = re.compile(r"программ|проект|строительств|строит|запуск|начал|объявил|объявля|созда|разработ|план|возвед|введет|введёт", re.I)
+
+
+def detect(text: str):
+    for key, (_label, _cost, _years, rx, _known) in DOMAINS.items():
+        if re.search(rx, text or "", re.I):
+            return key
+    return None
+
+
+def _base_exp(iso: str, domain: str) -> int:
+    return int(DOMAINS[domain][4].get(iso, 0))
+
+
+def _stored_exp(iso: str, domain: str) -> int:
+    projects = world._load("country_projects", {})
+    rows = projects.get(iso, []) if isinstance(projects, dict) else []
+    return sum(1 for p in rows if p.get("domain") == domain and p.get("status") in ("done", "active"))
+
+
+def _facts_exp(iso: str, domain: str) -> int:
+    """Сколько фактов страны уже упоминают отрасль. Вызывать через db.arun."""
+    name = ISO_RU.get(iso, iso).lower()
+    try:
+        rows = db.execute("SELECT text, tag FROM facts WHERE lower(tag) = ? OR lower(tag) LIKE ? LIMIT 200",
+                          (name, f"%{name}%"))
+    except Exception:
+        return 0
+    rx = re.compile(DOMAINS[domain][3], re.I)
+    n = sum(1 for r in rows if rx.search((r.get("text") or "") + " " + (r.get("tag") or "")))
+    return min(2, n // 4)
+
+
+def _gdp(iso: str) -> float:
+    try:
+        from ranking import profile_values
+        v = (profile_values().get(iso) or {}).get("gdp")
+        if v:
+            return float(v)
+    except Exception:
+        pass
+    try:
+        c = economy.cached_country(iso)
+        if c and c.get("gdp"):
+            return float(c["gdp"])
+    except Exception:
+        pass
+    return 0.0
+
+
+async def _gdp_live(iso: str) -> float:
+    gdp = _gdp(iso)
+    if gdp:
+        return gdp
+    try:
+        from worldbank import fetch_value
+        got = await fetch_value(iso, "NY.GDP.MKTP.CD", economy.anchor_year())
+        if got and got[0]:
+            return float(got[0])
+    except Exception:
+        pass
+    return 0.0
+
+
+async def analyze(iso: str, text: str):
+    domain = detect(text)
+    if not domain:
+        return None, "Не понял тип проекта. Напиши, например: «космическая программа», «ядерная программа», «авиалайнер», «завод»."
+    label, base_cost, base_years, _rx, _known = DOMAINS[domain]
+    base_exp = _base_exp(iso, domain)
+    stored = _stored_exp(iso, domain)
+    facts = await db.arun(_facts_exp, iso, domain)
+    exp = max(0, min(5, base_exp + stored + facts))
+    gdp = await _gdp_live(iso)
+    gdp_factor = min(2.8, max(0.7, (100e9 / max(gdp, 1e9)) ** 0.22)) if gdp else 1.4
+    tension = float(world.tension().get(iso, 0.0))
+    war = 1 if world.at_war(iso) else 0
+    risk = min(0.35, tension / 300 + war * 0.22)
+    cost = base_cost * (1 - 0.12 * exp) * gdp_factor * (1 + risk)
+    years = base_years * (1 - 0.10 * exp) * (gdp_factor ** 0.5) * (1 + risk * 0.5)
+    title = shorten(re.sub(r"\s+", " ", text).strip(), 90)
+    return {
+        "domain": domain, "label": label, "title": title, "cost": cost,
+        "years": years, "months": max(1, round(years * 12)), "exp": exp,
+        "gdp": gdp, "tension": tension, "war": bool(war), "known": base_exp,
+        "stored": stored, "facts": facts,
+    }, None
+
+
+def format_estimate(iso: str, est: dict) -> str:
+    exp = est["exp"]
+    level = "нет своей школы" if exp <= 1 else "есть задел" if exp <= 3 else "сильная школа"
+    known_note = ""
+    if est["known"] >= 4:
+        known_note = " · уже есть действующая программа"
+    elif est["known"] == 3:
+        known_note = " · есть опыт в отрасли"
+    cost_line = f"💰 <b>Ориентировочная стоимость:</b> ${est['cost']:,.0f}".replace(",", " ")
+    gdp_line = f"📊 <b>ВВП:</b> ${est['gdp']:,.0f}".replace(",", " ") if est["gdp"] else "📊 ВВП: нет данных"
+    return (
+        f"🏗 <b>ПРОЕКТ · {esc(ISO_RU.get(iso, iso))}</b>\n"
+        f"<b>{esc(est['label'])}</b>\n"
+        f"<i>{esc(est['title'])}</i>\n\n"
+        f"{cost_line}\n"
+        f"⏳ <b>Срок:</b> ~{est['years']:.1f} лет РП (~{est['years']:.0f} реальных дней)\n"
+        f"🧠 <b>Опыт:</b> {exp}/5 — {level}{known_note}\n"
+        f"{gdp_line}\n"
+        f"🌡 Напряжённость: {est['tension']:.0f}/100" + (" · ⚔️ идёт война" if est["war"] else "") + "\n"
+        "📌 Это ориентир: точную цену и срок может уточнить ГМ по деталям проекта."
+    )
+
+
+async def auto_reply(message, tags, text: str):
+    """Если в факте/новости объявлен проект — сразу дать ориентир по стране из тегов."""
+    if not PROJECT_RE.search(text or "") or not INTENT_RE.search(text or ""):
+        return
+    from tg import safe_reply
+    from worldbank import find_countries
+    iso = next((i for tag in tags for i in find_countries(tag)), None)
+    if not iso:
+        return
+    est, err = await analyze(iso, text)
+    if not est:
+        return
+    await safe_reply(message, "🔎 <b>Разбор проекта</b>\n\n" + format_estimate(iso, est))
+
+

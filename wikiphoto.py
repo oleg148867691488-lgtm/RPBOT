@@ -136,7 +136,7 @@ WIKI_VIOLENT = {
     "deepwater": "Взрыв на нефтяной платформе Deepwater Horizon", "taliban_2021": "Взятие Кабула (2021)",
 }
 # виды обычных событий с насилием или бедствием: к ним прикладывается общий вид столицы (без людей), если включено violent
-VIOLENT_KINDS = {"terror", "attack", "military", "war", "coup", "incident", "shock", "disaster", "pandemic", "refugees", "crime",
+VIOLENT_KINDS = {"terror", "attack", "military", "war", "coup", "mutiny", "incident", "shock", "disaster", "pandemic", "refugees", "crime",
                  "infra_hit", "blockade", "drills", "spy", "death", "industrial"}
 
 

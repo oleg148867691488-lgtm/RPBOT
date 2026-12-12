@@ -36,9 +36,15 @@ COUNTRY_FIELDS = [
     ("gdp_pc",    "ВВП на душу",         ("на душу",)),
     ("name",      "Название",            ("назван",)),
     ("flag",      "Флаг",                ("флаг",)),
+    ("vice_president", "Вице-президент / зам", ("вице", "заместител", "зам ", "зам.")),
     ("pm",        "Премьер-министр",     ("премьер", "примьер", "прем", "прим")),
     ("president", "Президент",           ("президент",)),
     ("capital",   "Столица",             ("столиц",)),
+    ("ideology",  "Идеология",           ("идеолог",)),
+    ("healthcare", "Медицина (% ВВП)",    ("медицин", "здравоохран")),
+    ("education", "Образование (% ВВП)",  ("образован",)),
+    ("military_pct", "Военные расходы (% ВВП)", ("военные расходы", "военный бюджет", "оборонные расходы", "расходы на оборону", "оборон")),
+    ("conscription", "Военнообязанность", ("военнообяз", "призыв", "воинская обязан", "срочн")),
     ("gdp",       "ВВП",                 ("ввп",)),
     ("budget",    "Гос. бюджет",         ("бюджет",)),
     ("nukes",     "Ядерное оружие",      ("ядерн",)),
@@ -81,8 +87,9 @@ _YUZ = re.compile(r"\bюз", re.I)
 _EMPTY = {"", "-", "—", "–", "?", "…", "..."}
 
 
-_ORDER = {"country": ["name", "flag", "president", "pm", "capital", "gdp", "gdp_pc", "budget", "nukes",
-                      "pop", "army", "reserve", "continent", "yuz"],
+_ORDER = {"country": ["name", "flag", "president", "vice_president", "pm", "capital", "ideology",
+                      "gdp", "gdp_pc", "budget", "military_pct", "healthcare", "education", "conscription",
+                      "nukes", "pop", "army", "reserve", "continent", "yuz"],
           "org": ["name", "flag", "leader", "hq", "type", "structure", "size", "functions", "methods",
                   "budget", "enemies", "yuz"],
           "person": ["name", "age", "citizen", "role", "bio", "capital", "ties", "goals", "yuz"]}

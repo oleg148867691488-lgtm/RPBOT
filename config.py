@@ -32,7 +32,7 @@ def _csv(name: str, default) -> list:
 # === TELEGRAM ===
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 
-# === ВЛАДЕЛЬЦЫ (полный доступ). Лучше задать через переменные окружения. ===
+# === ВЛАДЕЛЬЦЫ (роли: главный / ограниченный). Лучше задать через переменные окружения. ===
 NEW_ADMIN_ID = 7184396483
 REMOVED_ADMIN_IDS = frozenset({8283458488})            # снят с админов: не владелец и не админ, даже если остался в переменных окружения или базе
 ADMIN_ID = _int("ADMIN_ID", NEW_ADMIN_ID)
@@ -49,8 +49,16 @@ def _ids(name: str) -> set:
     return out
 
 
+# Главный владелец: панель разработчика, управление админами, сброс мира и кик игроков.
+MAIN_OWNER_ID = _int("MAIN_OWNER_ID", NEW_ADMIN_ID)
 # EXTRA_OWNER_IDS — ещё владельцы через запятую (например, ваш ID), без замены ADMIN_ID/RP_OWNER_ID
-OWNER_IDS = frozenset(({i for i in (ADMIN_ID, RP_OWNER_ID, NEW_ADMIN_ID) if i} | _ids("EXTRA_OWNER_IDS")) - REMOVED_ADMIN_IDS)
+OWNER_IDS = frozenset(({i for i in (ADMIN_ID, RP_OWNER_ID, NEW_ADMIN_ID, MAIN_OWNER_ID) if i}
+                       | _ids("EXTRA_OWNER_IDS")) - REMOVED_ADMIN_IDS)
+# Владельцы с ограниченными правами: без панели разработчика, без управления админами и без кика игроков.
+# По умолчанию ограничен RP_OWNER_ID (7598252516). Дополнить можно через LIMITED_OWNER_IDS=ID1,ID2.
+LIMITED_OWNER_IDS = frozenset(
+    ((({RP_OWNER_ID} if RP_OWNER_ID else set()) | _ids("LIMITED_OWNER_IDS")) - {MAIN_OWNER_ID}) & OWNER_IDS
+)
 RP_OWNER_USERNAME = os.getenv("RP_OWNER_USERNAME", "").lstrip("@")
 DEVELOPER_USERNAME = os.getenv("DEVELOPER_USERNAME", "cakemogus").lstrip("@")
 
@@ -109,6 +117,8 @@ HISTORY_SUMMARIZE_BATCH = 20         # сколько старых сообще�
 
 # === ВРЕМЯ РП: 24 реальных часа = 365 дней РП (2 часа ≈ 1 месяц) ===
 RP_DAYS_PER_REAL_HOUR = 365 / 24
+# Стартовый год РП-экономики (база World Bank). 0 — взять из /economy start или /year.
+RP_START_YEAR = _int("RP_START_YEAR", 0)
 
 # Keep-alive для бесплатного Render (пингует сам себя). Обычно берётся автоматически.
 KEEPALIVE_URL = os.getenv("KEEPALIVE_URL") or os.getenv("RENDER_EXTERNAL_URL")
@@ -140,6 +150,7 @@ SPY_LIMIT_STAFF = _int("SPY_LIMIT_STAFF", 20)
 
 # === ВОЙНЫ (/war, /war_verdict) ===
 WAR_VERDICT_COOLDOWN = _float("WAR_VERDICT_COOLDOWN", 600.0)   # пауза между вердиктами по одной войне
+WAR_IDLE_VERDICT_HOURS = _float("WAR_IDLE_VERDICT_HOURS", 2.0) # через сколько реальных часов можно подвести итог без новых ходов
 
 # === БАЛАНС ЗАЩИТЫ (меняется переменными окружения на Render, без правки кода) ===
 DEFAULT_SECURITY = _int("DEFAULT_SECURITY", 35)       # базовая защита страны (0-100), если админ не задал /security

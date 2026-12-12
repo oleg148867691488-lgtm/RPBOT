@@ -279,6 +279,11 @@ async def declare(bot, a: str, b: str, kind: str = "free") -> tuple:
     if pa or pb:
         lines.append(f"🎮 Союзники-игроки решают сами: {nm(pa + pb)}")
     await _publish(bot, "\n".join(lines))
+    try:
+        import un
+        await un.on_war(bot, b, a, reason)
+    except Exception:
+        log.exception("Не удалось открыть голосование ООН по войне ИИ")
     return True, "Война объявлена."
 
 

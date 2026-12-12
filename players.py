@@ -19,7 +19,7 @@ from telegram.ext import ContextTypes
 import database as db
 import world
 import worldbank as wb
-from auth import is_owner, is_staff
+from auth import is_limited_owner, is_owner, is_staff
 from textutils import esc
 from tg import edit_html, safe_reply
 from worldbank import ISO_RU, find_countries
@@ -202,7 +202,11 @@ async def who(bot, uid: int) -> str:
 # ---------------------------------------------------------------- меню «Игроки» и кик
 
 def can_kick(viewer_id: int, target_id: int) -> bool:
+    """Владельцев не кикает никто. Ограниченный владелец не кикает вообще.
+    Главный владелец кикает всех, кроме владельцев; админы — только обычных игроков."""
     if is_owner(target_id):
+        return False
+    if is_limited_owner(viewer_id):
         return False
     return is_owner(viewer_id) or not is_staff(target_id)
 
@@ -229,6 +233,8 @@ def members(code: str) -> list:
 
 def clear_members(code: str, viewer_id: int):
     """Пишет в БД (через db.arun). Убирает всех участников, кроме тех, кого viewer кикать не вправе."""
+    if is_limited_owner(viewer_id):
+        return [], len(members(code))
     s = world._load("mycountry", {})
     removed, skipped = [], 0
     for uid, c in list(s.items()):
@@ -246,6 +252,8 @@ def clear_members(code: str, viewer_id: int):
 
 def delete_org(code: str, viewer_id: int):
     """Пишет в БД. Возвращает (убранные участники | None, ошибка)."""
+    if is_limited_owner(viewer_id):
+        return None, "Кикать игроков может только главный владелец."
     known = orgs()
     if code not in known:
         return None, "Это не организация."
@@ -442,8 +450,8 @@ async def list_screen(bot, viewer_id: int, page: int = 0):
         nav.append(B("▶️", callback_data=f"pl:l:{page + 1}"))
     rows.append(nav)
     rows.append([B("🏢 Организации", callback_data="pl:o:0")])
-    tail = [B("🛠 Админ-панель", callback_data="ui:ad")]
-    if is_owner(viewer_id):
+    tail = [B("🎖 Игроки: инфо", callback_data="ap:l:0"), B("🛠 Админ-панель", callback_data="ui:ad")]
+    if is_owner(viewer_id) and not is_limited_owner(viewer_id):
         tail.append(B("👑 Панель", callback_data="ow:home"))
     rows.append(tail)
     return "\n".join(lines), M(rows)
@@ -466,6 +474,9 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     p = (q.data or "").split(":")
     act = p[1] if len(p) > 1 else "l"
+    if is_limited_owner(viewer) and act in ("k", "y", "cc", "cx", "dc", "dx"):
+        await q.answer("⛔ Кикать игроков может только главный владелец.", show_alert=True)
+        return
     pi = 2 if act == "l" else 3                    # pl:l:<стр> · pl:k:<id>:<стр> · pl:y:<id>:<стр>
     page = int(p[pi]) if len(p) > pi and p[pi].isdigit() else 0
     try:
@@ -480,8 +491,10 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await edit_html(q, text, markup)
                 return
             if not can_kick(viewer, uid):
-                await q.answer("Владельца и других админов кикнуть нельзя." if not is_owner(viewer)
-                               else "Владельца кикнуть нельзя.", show_alert=True)
+                reason = ("Кикать игроков может только главный владелец." if is_limited_owner(viewer)
+                          else "Владельца и других админов кикнуть нельзя." if not is_owner(viewer)
+                          else "Владельца кикнуть нельзя.")
+                await q.answer(reason, show_alert=True)
                 return
             await q.answer()
             nick = await who(context.bot, uid)
@@ -494,7 +507,8 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if act == "y" and len(p) > 2 and p[2].isdigit():
             uid = int(p[2])
             if not can_kick(viewer, uid):
-                await q.answer("Этого игрока кикнуть нельзя.", show_alert=True)
+                await q.answer("Кикать игроков может только главный владелец." if is_limited_owner(viewer)
+                               else "Этого игрока кикнуть нельзя.", show_alert=True)
                 return
             nick = await who(context.bot, uid)
             iso = await db.arun(clear_country, uid)
