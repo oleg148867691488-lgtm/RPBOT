@@ -231,6 +231,23 @@ def mycountry(user_id: int):
     return _load("mycountry", {}).get(str(user_id))
 
 
+def annexed_map() -> dict:
+    """Аннексии: {поглощённая страна: страна-победитель}."""
+    raw = _load("annexed", {})
+    return raw if isinstance(raw, dict) else {}
+
+
+def annexed_by(iso: str) -> list:
+    """Какие страны присоединены этой страной."""
+    return [l for l, w in annexed_map().items() if w == iso]
+
+
+def territories(iso: str) -> list:
+    """Все территории под управлением страны: сама страна + аннексии."""
+    return [iso] + [l for l in annexed_by(iso) if l and l != iso]
+
+
+
 def set_mycountry(user_id: int, iso: str):
     s = _load("mycountry", {})
     s[str(user_id)] = iso

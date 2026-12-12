@@ -575,7 +575,7 @@ def format_event(kind: str, isos: list, rp: dict, head: str, body: str, market_l
     return out
 
 
-async def _send_photos(bot, chat_id: int, thread_id: int, photos: list, html_text: str) -> bool:
+async def _send_photos(bot, chat_id: int, thread_id: int, photos: list, html_text: str, reply_markup=None) -> bool:
     """Шлёт фото (одно или альбом). True — подпись с текстом новости уже ушла вместе с фото, False — текст надо слать отдельно.
     Если альбом не прошёл (Telegram не смог скачать одну из картинок), пробуем одно последнее фото — это столица, она надёжнее."""
     fits = len(re.sub(r"<[^>]+>", "", html_text)) <= 1000                # лимит подписи считается по видимому тексту, без тегов
@@ -585,9 +585,10 @@ async def _send_photos(bot, chat_id: int, thread_id: int, photos: list, html_tex
             if len(group) == 1:
                 if fits:
                     await bot.send_photo(chat_id=chat_id, photo=group[0], caption=html_text, parse_mode=ParseMode.HTML,
-                                         message_thread_id=thread_id or None)
+                                         message_thread_id=thread_id or None, reply_markup=reply_markup)
                     return True
-                await bot.send_photo(chat_id=chat_id, photo=group[0], message_thread_id=thread_id or None)
+                await bot.send_photo(chat_id=chat_id, photo=group[0], message_thread_id=thread_id or None,
+                                     reply_markup=reply_markup)
                 return False
             media = [InputMediaPhoto(u, caption=html_text, parse_mode=ParseMode.HTML) if (fits and k == 0) else InputMediaPhoto(u)
                      for k, u in enumerate(group)]
@@ -598,8 +599,8 @@ async def _send_photos(bot, chat_id: int, thread_id: int, photos: list, html_tex
     return False
 
 
-async def publish(bot, html_text: str, chat_id: int = None, thread_id: int = 0, skip_market: bool = False, photo=None) -> bool:
-    """photo — ссылка на одно фото или список ссылок (тогда уйдёт альбом)."""
+async def publish(bot, html_text: str, chat_id: int = None, thread_id: int = 0, skip_market: bool = False, photo=None, reply_markup=None) -> bool:
+    """photo — ссылка на одно фото или список ссылок (тогда уйдёт альбом); reply_markup — кнопки под новостью."""
     is_world = chat_id is None
     if chat_id is None:
         chat_id, thread_id = world_target()
@@ -607,10 +608,10 @@ async def publish(bot, html_text: str, chat_id: int = None, thread_id: int = 0, 
         return False
     photos = [photo] if isinstance(photo, str) else [p for p in (photo or []) if p]
     try:
-        sent = await _send_photos(bot, chat_id, thread_id, photos, html_text) if photos else False
+        sent = await _send_photos(bot, chat_id, thread_id, photos, html_text, reply_markup) if photos else False
         if not sent:
             await bot.send_message(chat_id=chat_id, text=html_text, parse_mode=ParseMode.HTML,
-                                   message_thread_id=thread_id or None)
+                                   message_thread_id=thread_id or None, reply_markup=reply_markup)
         if is_world:
             import worldhooks
             worldhooks.schedule(bot, html_text, skip_market)  # рынок, референдумы и вассалитет реагируют на новость

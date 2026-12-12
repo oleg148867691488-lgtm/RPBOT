@@ -29,7 +29,7 @@ from rptime import get_rp_datetime, now_msk
 from textutils import Cooldown, esc, match_tags, shorten
 from tg import edit_html, safe_reply, thread_id_of
 from worldbank import (
-    ISO_RU, VS_METRICS, fetch_top, fetch_value, find_countries, format_value,
+    ISO_RU, MAX_YEAR, VS_METRICS, fetch_top, fetch_value, find_countries, format_value,
 )
 
 log = logging.getLogger(__name__)
@@ -136,8 +136,10 @@ async def top_screen(m: str, n: int, y: int):
     import economy
     code, kind, label, short, emoji = METRICS[m]
     rows, used = await ranking.build_top(code, y, n)
-    anchor = economy.anchor_year()
+    anchor = economy.data_base_year()
     model_note = f" · РП-модель, база {anchor}" if code in economy.DYNAMIC_CODES else ""
+    if y > MAX_YEAR:
+        model_note += " · прогноз после 2026"
     lines = [hdr("🏆", f"Топ-{n}: {label}",
                   f"{used} год" + (f" (за {y} данных нет)" if used != y and code != ranking.LOSSES else "") + model_note), ""]
     if rows:
@@ -275,7 +277,15 @@ async def resources_screen(user):
 async def un_screen(user):
     import un
     iso = world.mycountry(user.id)
-    return un.panel_text(iso), kb([B("🔄 Обновить", callback_data="ui:un"), B("🏠 Меню", callback_data="ui:home")])
+    vote = un.latest_open()
+    markup = None
+    if vote and un.active():
+        vid = int(vote.get("id", 0))
+        markup = M([[B("✅ За", callback_data=f"un:v:{vid}:yes"),
+                     B("❌ Против", callback_data=f"un:v:{vid}:no"),
+                     B("⚪ Воздержаться", callback_data=f"un:v:{vid}:abstain")],
+                    [B("🔄 Обновить", callback_data="ui:un"), B("🏠 Меню", callback_data="ui:home")]])
+    return un.panel_text(iso), markup or kb([B("🔄 Обновить", callback_data="ui:un"), B("🏠 Меню", callback_data="ui:home")])
 
 
 def rp_screen():
@@ -925,6 +935,22 @@ async def country_screen(user):
         soc = society.get(iso)
     except Exception:
         soc = {"mobilization": 0, "migration": 0, "laws": []}
+    ann = world.annexed_map()
+    owned, owner = world.annexed_by(iso), ann.get(iso)
+    econ = None
+    try:
+        import economy
+        snap = await economy.snapshot(get_rp_datetime().get("year") or datetime.now().year)
+        econ = (snap.get("countries") or {}).get(iso)
+    except Exception:
+        log.exception("Не удалось получить экономику страны для карточки")
+    wars = [f"{ISO_RU.get(x, x)} ↔ {ISO_RU.get(y, y)}" for x, y in world.wars() if iso in (x, y)]
+    try:
+        import aiwars
+        allies = sorted(ISO_RU.get(x, x) for x in aiwars.allies_of(iso))
+        my_vassals = sorted(ISO_RU.get(x, x) for x in aiwars.vassals_of(iso))
+    except Exception:
+        allies, my_vassals = [], []
     rows = [("👑 Охрана высших лиц", "top"), ("🏛 Охрана чиновников", "gov"), ("👥 Охрана прочих", "civil"),
             ("🕵️ Разведка", "intel")]
     march = (world._load("army_march", {}) or {}).get(iso, {}) or {}
@@ -932,7 +958,10 @@ async def country_screen(user):
              f"👤 <b>Президент:</b> {esc(pv('president'))}",
              f"🤝 <b>Зам:</b> {esc(pv('vice_president'))}",
              f"🏛 <b>Идеология:</b> {esc(pv('ideology'))}",
+             f"🏙 <b>Столица:</b> {esc(pv('capital'))}  ·  🏛 <b>Премьер:</b> {esc(pv('pm'))}",
              f"📊 <b>Стабильность:</b> <code>{bar(stab / 100)}</code> {stab}/100",
+             *([f"🏴 <b>Аннексирована:</b> {esc(ISO_RU.get(owner, owner))}"] if owner else []),
+             *([f"🏴 <b>В составе:</b> {esc(', '.join(ISO_RU.get(x, x) for x in owned))}"] if owned else []),
              *([f"⚠️ <b>Мятеж:</b> части идут на <b>{esc(march.get('capital') or 'столицу')}</b> · "
                 f"{int(march.get('progress') or 0)}%"] if march else []),
              f"🪖 <b>Военнообязанность:</b> {esc(pv('conscription'))}",
@@ -947,6 +976,38 @@ async def country_screen(user):
     for label, k in rows:
         extra = f" · уровень {world.intel_level(iso)}/5" if k == "intel" else ""
         lines.append(f"{label}{extra}\n      <code>{bar(st[k] / caps[k][1], 10)}</code> {st[k]:.0f}/{caps[k][1]:.0f}")
+    if econ:
+        lines += ["", "💰 <b>ЭКОНОМИКА И СИЛЫ</b>"]
+        if econ.get("gdp"):
+            lines.append(f"   ВВП: <b>{format_value(econ['gdp'], 'usd')}</b>")
+        if econ.get("pop"):
+            lines.append(f"   Население: <b>{format_value(econ['pop'], 'people')}</b>")
+        if econ.get("army"):
+            lines.append(f"   Армия: <b>{format_value(econ['army'], 'people')}</b>")
+        if econ.get("budget") is not None:
+            lines.append(f"   Бюджет: <b>{format_value(econ['budget'], 'usd_signed')}</b> · "
+                         f"долг: <b>{format_value(econ.get('debt') or 0, 'usd')}</b>")
+        if econ.get("forecast"):
+            lines.append(f"   <i>После 2026 — РП-прогноз по вердиктам, событиям и решениям "
+                         f"(база {econ.get('base_year')}).</i>")
+        try:
+            import resources
+            top_res = sorted(resources.shares_of(iso).items(), key=lambda kv: -kv[1])[:4]
+            if top_res:
+                lines.append("   ⛏ Ресурсы: " + esc(", ".join(
+                    f"{world.ASSETS.get(a, (a,))[0]} {s * 100:.1f}%" for a, s in top_res)))
+        except Exception:
+            pass
+    if wars or allies or my_vassals or owned:
+        lines += ["", "🌍 <b>МЕЖДУНАРОДНОЕ ПОЛОЖЕНИЕ</b>"]
+        if wars:
+            lines.append("   ⚔️ Войны: " + esc("; ".join(wars[:4])))
+        if allies:
+            lines.append("   🤝 Союзники: " + esc(", ".join(allies[:8])))
+        if my_vassals:
+            lines.append("   👑 Вассалы: " + esc(", ".join(my_vassals[:8])))
+        if owned:
+            lines.append("   🏴 Территории: " + esc(", ".join(ISO_RU.get(x, x) for x in owned[:8])))
     if acts:
         lines += ["", "📜 <b>Последние решения:</b>"] + [f"▪️ {esc(shorten(a['summary'] or '', 100))}" for a in acts]
     lines += ["", "<i>Экономика, бюджет и госдолг: <code>/economy</code>. Усилить охрану: <code>/action</code>. "

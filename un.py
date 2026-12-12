@@ -12,6 +12,9 @@ import random
 import re
 import time
 
+from telegram import InlineKeyboardButton as B
+from telegram import InlineKeyboardMarkup as M
+
 import database as db
 import world
 from textutils import esc
@@ -47,9 +50,10 @@ def _name(iso: str) -> str:
 
 
 def members() -> set:
-    """Страны-члены ООН: реальные страны + страны, занятые игроками."""
+    """Страны-члены ООН: реальные страны + страны, занятые игроками, без аннексированных."""
     out = {iso for iso in ISO_RU if iso and not iso.startswith("X_")}
     out |= {c for c in world._load("mycountry", {}).values() if c}
+    out -= set(world.annexed_map())
     return out
 
 
@@ -72,6 +76,16 @@ def _save(votes: list):
 
 def _open(v: dict) -> bool:
     return not v.get("closed") and float(v.get("ends", 0)) > time.time()
+
+
+def vote_keyboard(vote: dict):
+    """Три кнопки под новостью ООН: за / против / воздержаться."""
+    if not vote or not _open(vote):
+        return None
+    vid = int(vote.get("id", 0))
+    return M([[B("✅ За", callback_data=f"un:v:{vid}:yes"),
+               B("❌ Против", callback_data=f"un:v:{vid}:no"),
+               B("⚪ Воздержаться", callback_data=f"un:v:{vid}:abstain")]])
 
 
 def _title(kind: str, target: str, against: str) -> str:
@@ -155,14 +169,14 @@ def set_vote(vid: int, iso: str, choice: str):
 
 def tally(vote: dict) -> dict:
     groups = {"yes": [], "no": [], "abstain": []}
+    valid = {i for i in (members() | {vote.get("target"), vote.get("against")}) if i}
     for iso, ch in (vote.get("votes") or {}).items():
-        if ch in groups:
+        if iso in valid and ch in groups:
             groups[ch].append(iso)
     for ch in groups:
         groups[ch].sort(key=lambda i: (-weight(i), _name(i)))
     sums = {ch: sum(weight(i) for i in groups[ch]) for ch in groups}
-    members_all = members() | {vote.get("target"), vote.get("against")} - {""}
-    undecided = sorted((members_all - set(groups["yes"]) - set(groups["no"]) - set(groups["abstain"])),
+    undecided = sorted((valid - set(groups["yes"]) - set(groups["no"]) - set(groups["abstain"])),
                        key=lambda i: (-weight(i), _name(i)))
     return {"groups": groups, "sums": sums, "undecided": undecided,
             "accepted": sums["yes"] > sums["no"]}
@@ -207,7 +221,7 @@ def panel_text(user_iso: str = None) -> str:
     if active_votes and len(active_votes) > 1:
         lines.append("\nЕщё активные: " + ", ".join(f"#{v['id']}" for v in active_votes[:-1]))
     if _open(vote):
-        lines.append("\n🗳 <b>Голосовать:</b> <code>/un vote yes</code> · <code>/un vote no</code> · <code>/un vote abstain</code>")
+        lines.append("\n🗳 <b>Голосовать:</b> кнопками ниже или <code>/un vote yes|no|abstain</code>")
         if user_iso:
             my = (vote.get("votes") or {}).get(user_iso)
             lines.append(f"Твой голос: <b>{ {'yes':'за','no':'против','abstain':'воздержался'}.get(my, 'ещё не голосовал') }</b>")
@@ -230,8 +244,8 @@ def news_text(vote: dict, closed: bool = False) -> str:
     else:
         lines.append(f"За: <b>{t['sums']['yes']}</b> · Против: <b>{t['sums']['no']}</b> · "
                      f"Воздержались: <b>{t['sums']['abstain']}</b>")
-        lines.append("🗳 Голос своей страны: <code>/un vote yes|no|abstain</code>")
-        lines.append(f"<i>Панель голосования: /un · вес голоса — в скобках</i>")
+        lines.append("🗳 Голосуй кнопками ниже: <b>За</b> · <b>Против</b> · <b>Воздержаться</b>")
+        lines.append(f"<i>Или командой /un. Вес голоса — в скобках.</i>")
     return "\n".join(lines)
 
 
@@ -281,6 +295,42 @@ def latest_open():
     return max(open_votes, key=lambda v: int(v.get("id", 0))) if open_votes else None
 
 
+async def callback(update, context):
+    """Кнопки под новостью ООН: un:v:<id>:yes|no|abstain."""
+    q = update.callback_query
+    p = (q.data or "").split(":")
+    if len(p) < 4 or p[1] != "v":
+        await q.answer()
+        return
+    try:
+        vid = int(p[2])
+    except ValueError:
+        await q.answer("Некорректное голосование.", show_alert=True)
+        return
+    iso = world.mycountry(q.from_user.id)
+    if not iso:
+        await q.answer("Сначала выбери страну: /mycountry Россия", show_alert=True)
+        return
+    if iso not in members():
+        await q.answer("Эта страна не участвует в голосовании ООН.", show_alert=True)
+        return
+    updated, err = await db.arun(set_vote, vid, iso, p[3])
+    if err:
+        await q.answer(err, show_alert=True)
+        return
+    choice = {"yes": "За", "no": "Против", "abstain": "Воздержался"}.get((updated.get("votes") or {}).get(iso), "")
+    await q.answer(f"Голос учтён: {choice}")
+    text = news_text(updated, closed=False)
+    markup = vote_keyboard(updated)
+    try:
+        await q.edit_message_text(text, parse_mode="HTML", reply_markup=markup)
+    except Exception:
+        try:
+            await q.edit_message_reply_markup(reply_markup=markup)
+        except Exception:
+            log.debug("Не удалось обновить сообщение ООН после голоса", exc_info=True)
+
+
 async def appeal(bot, target: str, against: str = "", kind: str = "condemn", reason: str = ""):
     """Открыть голосование ООН и опубликовать новость в мировой ленте."""
     if not active() or not target:
@@ -295,7 +345,7 @@ async def appeal(bot, target: str, against: str = "", kind: str = "condemn", rea
     await db.arun(_persist_news, vote, text, False)
     try:
         from events import publish
-        await publish(bot, text)
+        await publish(bot, text, reply_markup=vote_keyboard(vote))
     except Exception:
         log.exception("Не удалось опубликовать новость ООН")
     return vote

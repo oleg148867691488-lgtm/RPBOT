@@ -11,6 +11,7 @@ WORLDBANK.PY — данные Всемирного банка.
 
 import json
 import logging
+import os
 import re
 from datetime import datetime
 
@@ -21,6 +22,8 @@ from netclient import get_client
 log = logging.getLogger(__name__)
 
 WB = "https://api.worldbank.org/v2"
+# После этого года Всемирный банк не даёт фактических данных: дальше работает РП-модель/вердикты.
+MAX_YEAR = int(os.environ.get("WB_MAX_YEAR", "2026"))
 
 COUNTRIES = {
     "россия": "RUS", "рф": "RUS", "russia": "RUS",
@@ -273,7 +276,8 @@ async def _get_json(url: str, params: dict, timeout: float = 20.0):
 
 async def fetch_indicator(iso3: str, code: str, kind: str, year: int = None):
     """Последнее доступное значение показателя (не позже указанного года)."""
-    last = year or datetime.now().year
+    requested = int(year or datetime.now().year)
+    last = min(requested, MAX_YEAR)
     data = await _get_json(
         f"{WB}/country/{iso3}/indicator/{code}",
         {"format": "json", "per_page": 30, "date": f"{last - 8}:{last}"},
@@ -283,8 +287,10 @@ async def fetch_indicator(iso3: str, code: str, kind: str, year: int = None):
     for rec in data[1]:  # от новых к старым
         if rec.get("value") is not None:
             note = ""
-            if year and str(rec["date"]) != str(year):
-                note = f" (данных за {year} нет, взят {rec['date']})"
+            if requested != int(rec["date"]):
+                note = f" (данных за {requested} нет, взят {rec['date']})"
+            if requested > MAX_YEAR:
+                note += f" · после {MAX_YEAR} — оценка РП-модели"
             return (f"{rec['indicator']['value']} для {rec['country']['value']} "
                     f"({rec['date']}): {format_value(rec['value'], kind)}{note}")
     return None
@@ -325,7 +331,8 @@ async def real_country_ids() -> set:
 
 
 async def fetch_top(code: str, year: int, count: int):
-    """Возвращает (список записей, год данных). Если за год пусто — ищет ближайший более ранний."""
+    """Возвращает (список записей, год данных). После MAX_YEAR будущие данные не запрашиваются."""
+    year = min(int(year), MAX_YEAR)
     real = await real_country_ids()
     if not real:
         return [], year
@@ -392,8 +399,9 @@ def find_countries(text: str) -> list:
 
 
 async def fetch_value(iso3: str, code: str, year: int = None):
-    """(значение, год) последнего доступного значения не позже year, либо None."""
-    last = year or datetime.now().year
+    """(значение, год) последнего доступного значения не позже year, либо None. После MAX_YEAR — только факт до 2026."""
+    requested = int(year or datetime.now().year)
+    last = min(requested, MAX_YEAR)
     data = await _get_json(
         f"{WB}/country/{iso3}/indicator/{code}",
         {"format": "json", "per_page": 30, "date": f"{last - 8}:{last}"},

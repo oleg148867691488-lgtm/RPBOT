@@ -377,6 +377,11 @@ async def annex(bot, w: str, l: str, announce: bool = True) -> bool:
         for k in [k for k in st if set(k.split("|")) == {w, l}]:
             st.pop(k)
         _set("aiwar_state", st)
+    try:
+        import economy
+        economy.invalidate()
+    except Exception:
+        log.exception("Не удалось сбросить кэш экономики после аннексии")
     if announce:
         await _publish(bot, f"🎭 <b>🏴 Аннексия</b>\n━━━━━━━━━━━━━━━━\n<b>{esc(_name(w))}</b> присоединила <b>{esc(_name(l))}</b>."
                             f"\n<i>Страна больше не участвует в событиях мира.</i>")
@@ -389,6 +394,11 @@ def unannex(iso: str) -> bool:
         return False
     d.pop(iso)
     _set("annexed", d)
+    try:
+        import economy
+        economy.invalidate()
+    except Exception:
+        log.exception("Не удалось сбросить кэш экономики после отмены аннексии")
     return True
 
 

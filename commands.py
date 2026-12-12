@@ -31,7 +31,7 @@ from rptime import get_rp_datetime, set_rp_year
 from textutils import Cooldown, esc, md_to_html, match_tags, shorten, split_text, tag_matches
 from tg import edit_html, reply_llm, safe_reply, send_typing, thread_id_of
 import ranking
-from worldbank import COUNTRIES, format_value, fetch_top, get_economic_context
+from worldbank import COUNTRIES, MAX_YEAR, format_value, fetch_top, get_economic_context
 
 log = logging.getLogger(__name__)
 
@@ -154,9 +154,9 @@ def text_help(bot_username: str = "") -> str:
         "<code>/economy</code> — экономика твоей страны: ВВП, население, армия, бюджет, госдолг и места в мире.\n"
         "<code>/resource</code> — ресурсы страны, доли в мире, фиксация цены: <code>/resource price золото 1500</code>.\n"
         "<code>/project космическая программа</code> — цена и срок проекта с учётом опыта страны (можно указать страну).\n"
-        "<code>/un</code> — ООН: голосования, веса стран и кто как голосует; голос: <code>/un vote yes|no|abstain</code>.\n"
+        "<code>/un</code> — ООН: голосования, веса стран и кто как голосует; голосуй кнопками под новостью или <code>/un vote yes|no|abstain</code>.\n"
         "<code>/op</code> — покушение: опиши операцию своими словами, ИИ-ГМ оценит план (хороший/средний/слабый).\n"
-        "<code>/mycountry Россия</code> — твоя страна по умолчанию.\n"
+        "<code>/mycountry</code> — полная карточка твоей страны; <code>/mycountry Россия</code> — выбрать/сменить страну.\n"
         "<code>/myorg Название</code> — вместо страны: своя организация (или вступить в существующую).\n"
         "<code>/card [название]</code> — анкета страны/организации.\n"
         "<code>/myperson Имя, профессия, страна</code> — играть за человека-персонажа; <code>/do</code> — его личное действие (кнопки с идеями или свой текст), <code>/me</code> — карточка, <code>/skills</code> и <code>/learn навык</code> — навыки (дипломатия, бизнес, "
@@ -594,6 +594,9 @@ async def info_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     wb_context = await get_economic_context(f"ВВП {country}")
     rp = get_rp_datetime()
     year_line = f"Сейчас в РП: {rp['year']} год. " if rp["year"] else ""
+    if rp.get("year") and int(rp["year"]) > 2026:
+        year_line += ("После 2026 года нет фактических данных World Bank: не выдавай прогноз за факт, "
+                      "используй РП-вердикты, события и осторожные оценки. ")
 
     if facts:
         facts_str = "\n".join(
@@ -694,6 +697,8 @@ async def top_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         rows, used_year = await ranking.build_top(code, year, count)
     if rows:
         note = f" — данных за {year} нет" if used_year != year else ""
+        if year > 2026:
+            note += " · после 2026 — РП-прогноз"
         lines.append(f"📊 <b>ТОП-{len(rows)} СТРАН ПО {esc(label.upper())}</b> ({used_year} год{note})\n")
         lines.append(f"<b>Источники:</b> {ranking.legend(rows)}")
         for i, r in enumerate(rows, 1):
@@ -701,8 +706,10 @@ async def top_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         prompt = (
             f"Составь топ-{count} стран по показателю «{label}» на {year} год. "
-            "Используй реальные исторические данные. "
-            "Формат ответа — строго список: '1. Страна — значение'. Без вступлений."
+            + ("После 2026 года нет фактических данных World Bank: дай осторожную оценку на основе РП-вердиктов, "
+               "войн, событий и трендов; прямо пометь, что это прогноз. " if year > MAX_YEAR else
+               "Используй реальные исторические данные. ")
+            + "Формат ответа — строго список: '1. Страна — значение'. Без вступлений."
         )
         llm_result = await ask("main", [
             {"role": "system", "content": "Ты — аналитик по геополитике. Выдаёшь рейтинги стран на основе реальных данных."},

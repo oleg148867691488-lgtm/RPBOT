@@ -180,7 +180,13 @@ def load() -> dict:
 
 
 def shares_of(iso: str) -> dict:
-    return {asset: m[iso] for asset, m in SHARES.items() if iso in m}
+    """Доли страны в мире с учётом аннексированных территорий."""
+    out = {}
+    for territory in world.territories(iso):
+        for asset, m in SHARES.items():
+            if territory in m:
+                out[asset] = out.get(asset, 0.0) + m[territory]
+    return out
 
 
 def _project_value(asset: str, severity: int = 3) -> float:
@@ -214,7 +220,7 @@ def set_price(iso: str, asset: str, price: float):
     """Зафиксировать экспортную цену. Возвращает (ok, текст/ошибка). Вызывать через db.arun."""
     if asset not in WORLD_VALUE:
         return False, "Не знаю такой ресурс."
-    share = SHARES.get(asset, {}).get(iso, 0.0)
+    share = shares_of(iso).get(asset, 0.0)
     if share <= 0:
         return False, "У твоей страны нет заметной доли в этом ресурсе."
     base = world.ASSETS.get(asset, ("", 1.0))[1]
@@ -245,7 +251,7 @@ def apply_market(m: dict) -> bool:
         return False
     changed = False
     for asset in WORLD_VALUE:
-        controls = [(SHARES.get(asset, {}).get(iso, 0.0), float(p))
+        controls = [(shares_of(iso).get(asset, 0.0), float(p))
                     for iso, c in prices.items() for p in [c.get(asset)] if p is not None]
         controls = [(s, p) for s, p in controls if s >= HEGEMON_SHARE]
         if not controls:

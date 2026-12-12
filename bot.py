@@ -45,6 +45,7 @@ import currencies
 import finance
 import gamecmds as gc
 import ui
+import un
 import wars
 import worldbank
 from handlers import handle_message, verdict_command
@@ -330,6 +331,7 @@ def main():
     # --- Обычные сообщения (вопросы + #теги) и кнопки меню ---
     app.add_handler(MessageHandler((filters.TEXT | filters.CAPTION) & ~filters.COMMAND, handle_message))
     app.add_handler(CallbackQueryHandler(ui.ui_callback, pattern=r"^ui:"))
+    app.add_handler(CallbackQueryHandler(un.callback, pattern=r"^un:"))
     app.add_handler(CallbackQueryHandler(agencyui.callback, pattern=r"^ag:"))
     app.add_handler(CallbackQueryHandler(aiwars.callback, pattern=r"^aw:"))
     app.add_handler(CallbackQueryHandler(ownerpanel.callback, pattern=r"^ow:"))

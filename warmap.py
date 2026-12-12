@@ -451,9 +451,11 @@ def _front_points(proj, ra, rb, a, b):
     return pts, adjacent, (int(cx), int(cy))
 
 
-def _draw_land(base, proj, bounds, a, b, allies_a, allies_b):
+def _draw_land(base, proj, bounds, a, b, allies_a, allies_b, owned_a=None, owned_b=None):
     """Рисует воду, контуры стран, фактуру и границы."""
     from PIL import Image, ImageDraw, ImageFilter
+    owned_a = set(owned_a or [a])
+    owned_b = set(owned_b or [b])
     Wm, Hm = base.size
     land = Image.new("RGBA", (Wm, Hm), (0, 0, 0, 0))
     d = ImageDraw.Draw(land)
@@ -463,9 +465,9 @@ def _draw_land(base, proj, bounds, a, b, allies_a, allies_b):
             continue
         visible.append(rec)
         iso = rec["iso"]
-        if iso == a:
+        if iso in owned_a:
             fill = (*A_FILL, 228)
-        elif iso == b:
+        elif iso in owned_b:
             fill = (*B_FILL, 228)
         elif iso in allies_a:
             fill = (154, 72, 75, 205)
@@ -503,9 +505,12 @@ def _draw_land(base, proj, bounds, a, b, allies_a, allies_b):
     # подсветка участников: несколько контуров с прозрачностью
     glow = Image.new("RGBA", (Wm, Hm), (0, 0, 0, 0))
     gd = ImageDraw.Draw(glow)
-    for rec, color in ((next((x for x in visible if x["iso"] == a), None), A_EDGE),
-                       (next((x for x in visible if x["iso"] == b), None), B_EDGE)):
-        if not rec:
+    for rec in visible:
+        if rec["iso"] in owned_a:
+            color = A_EDGE
+        elif rec["iso"] in owned_b:
+            color = B_EDGE
+        else:
             continue
         for ring in rec["rings"]:
             pts = proj.ring(ring)
@@ -654,7 +659,8 @@ def build(w: dict):
     al = world.war_allies()
     pair = al.get(f"{a}|{b}") or al.get(f"{b}|{a}") or {}
     allies_a, allies_b = set(pair.get("a") or []), set(pair.get("b") or [])
-    img, visible = _draw_land(img, proj, bounds, a, b, allies_a, allies_b)
+    owned_a, owned_b = set(world.territories(a)), set(world.territories(b))
+    img, visible = _draw_land(img, proj, bounds, a, b, allies_a, allies_b, owned_a, owned_b)
     d = ImageDraw.Draw(img, "RGBA")
 
     # названия морей — чтобы карта читалась как географическая
@@ -717,12 +723,19 @@ def build(w: dict):
             d.rectangle([MAP[0] + 62, MAP[1] + 20, MAP[0] + 95, MAP[1] + 53], fill=(*B_FILL, 245), outline=B_EDGE, width=2)
             _text(d, (MAP[0] + 78, MAP[1] + 36), "B", _font(23, True), WHITE, anchor="mm")
 
-    # подписи соседних стран (очень мелко, чтобы не мешали)
+    # подписи соседних стран; аннексированные территории помечаем флагом
     for rec in visible:
-        if rec["iso"] in (a, b):
+        iso = rec["iso"]
+        if iso in (a, b):
             continue
         lx, ly = proj.xy(*rec["label"])
-        if MAP[0] + 12 < lx < MAP[2] - 12 and MAP[1] + 12 < ly < MAP[3] - 12:
+        if not (MAP[0] + 12 < lx < MAP[2] - 12 and MAP[1] + 12 < ly < MAP[3] - 12):
+            continue
+        if iso in owned_a:
+            _label(d, (lx, ly), f"🏴 {_short(rec['name'], 20)}", _font(14, True), A_EDGE, used)
+        elif iso in owned_b:
+            _label(d, (lx, ly), f"🏴 {_short(rec['name'], 20)}", _font(14, True), B_EDGE, used)
+        else:
             _label(d, (lx, ly), _short(rec["name"], 22), _font(14), (151, 175, 183), used)
 
     # компас и масштаб
@@ -794,6 +807,11 @@ def build(w: dict):
     caption = (f"🗺 <b>Карта войны · {esc(na)} ↔ {esc(nb)}</b>\n"
                f"🔁 Ход: <b>{w.get('turn') or 0}</b> · 🎯 Театр военных действий\n"
                f"🧭 <b>Фронт:</b> {esc(_short(front_txt, 220))}\n")
+    ann_a, ann_b = world.annexed_by(a), world.annexed_by(b)
+    if ann_a:
+        caption += f"🏴 <b>В составе A:</b> {esc(', '.join(_name(x) for x in ann_a[:8]))}\n"
+    if ann_b:
+        caption += f"🏴 <b>В составе B:</b> {esc(', '.join(_name(x) for x in ann_b[:8]))}\n"
     if ca != "—" or cb != "—":
         caption += f"🏴 <b>Контроль:</b> A — {esc(_short(ca, 120))}; B — {esc(_short(cb, 120))}\n"
     if forces_txt:

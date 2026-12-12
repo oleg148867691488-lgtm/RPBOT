@@ -149,7 +149,9 @@ async def _build_snapshot(year: int) -> dict:
     """Считает экономику всех стран на год. Кэшируется выше."""
     current = current_year()
     anchor = anchor_year()
-    base_year = min(anchor, year)
+    from worldbank import MAX_YEAR as WB_MAX_YEAR
+    base_year = min(anchor, year, WB_MAX_YEAR)
+    forecast = year > WB_MAX_YEAR
     is_current = year >= current
 
     async def base(code):
@@ -169,6 +171,30 @@ async def _build_snapshot(year: int) -> dict:
         prof = profile_values()
     except Exception:
         prof = {}
+    ann = world.annexed_map() if is_current else {}
+    annexed_owners = {}
+    for loser, winner in (ann or {}).items():
+        if not loser or not winner or loser == winner:
+            continue
+        annexed_owners.setdefault(winner, []).append(loser)
+        # присоединённые территории входят в базу победителя
+        gdp_loser = float(gdp0_map.get(loser) or 0)
+        for mp in (gdp0_map, pop0_map, army0_map, milex0_map):
+            if loser in mp:
+                mp[winner] = float(mp.get(winner) or 0) + float(mp.pop(loser) or 0)
+        if loser in dr0_map:
+            dr_loser = float(dr0_map.pop(loser) or 0)
+            gdp_winner = float(gdp0_map.get(winner) or 0)
+            gdp_before = max(0.0, gdp_winner - gdp_loser)
+            if dr_loser and gdp_loser and gdp_winner:
+                dr0_map[winner] = round((float(dr0_map.get(winner) or 0) * gdp_before +
+                                         dr_loser * gdp_loser) / max(1.0, gdp_winner), 2)
+        lp = prof.pop(loser, None)
+        if lp:
+            wp = prof.setdefault(winner, {})
+            for k in ("gdp", "pop", "army"):
+                if lp.get(k):
+                    wp[k] = float(wp.get(k) or 0) + float(lp[k])
     try:
         res_state = resources.load()
     except Exception:
@@ -213,6 +239,8 @@ async def _build_snapshot(year: int) -> dict:
 
     countries = {}
     for iso in set(gdp0_map) | set(pop0_map) | set(army0_map) | set(prof) | set(war_army):
+        if iso in ann:
+            continue
         try:
             p = prof.get(iso) or {}
             gdp0 = gdp0_map.get(iso) or p.get("gdp")
@@ -222,15 +250,18 @@ async def _build_snapshot(year: int) -> dict:
             debt_ratio = _clip(float(dr0_map.get(iso) or 0.0), 0.0, 300.0)
             if not (gdp0 or pop0 or army0):
                 continue
-            countries[iso] = _country_row(
+            row = _country_row(
                 iso, year, base_year, is_current, gdp0, pop0, army0, milex0, debt_ratio,
                 events_by.get(iso, []), hist["actions"].get(iso), hist["losses"].get(iso),
                 hist["states"].get(iso), war_count.get(iso, 0), war_army.get(iso),
                 tension.get(iso, 0.0), res_state, soc_state,
             )
+            row["annexed"] = sorted(annexed_owners.get(iso, []))
+            row["forecast"] = forecast
+            countries[iso] = row
         except Exception:
             log.exception("Экономика страны %s не посчиталась", iso)
-    return {"year": year, "anchor": anchor, "base_year": base_year,
+    return {"year": year, "anchor": anchor, "base_year": base_year, "forecast": forecast,
             "current": is_current, "countries": countries}
 
 
@@ -332,6 +363,12 @@ def _country_row(iso, year, base_year, is_current, gdp0, pop0, army0, milex0, de
     }
 
 
+def data_base_year() -> int:
+    """Последний фактический год World Bank для РП-модели (не позже MAX_YEAR)."""
+    from worldbank import MAX_YEAR
+    return min(anchor_year(), MAX_YEAR)
+
+
 def cached_country(iso: str, year: int = None):
     """Данные страны из уже собранного снимка экономики, иначе None (без сети)."""
     y = int(year or current_year())
@@ -412,8 +449,11 @@ async def panel(iso: str, year: int = None):
     budget = data.get("budget")
     debt_pct = data.get("debt_pct")
     lines = [f"🏛 <b>ЭКОНОМИКА · {esc(name)}</b>",
-             f"<i>{data['base_year']} → {year} · база World Bank + РП-события</i>",
+             f"<i>{data['base_year']} → {year} · база World Bank + РП-события"
+             + (" · прогноз после 2026" if data.get("forecast") else "") + "</i>",
              "━━━━━━━━━━━━━━━━"]
+    if data.get("annexed"):
+        lines.append("🏴 <b>В составе:</b> " + esc(", ".join(ISO_RU.get(x, x) for x in data["annexed"])))
     if gdp:
         lines.append(f"💰 <b>ВВП:</b> {fmt(gdp, 'usd')} · 🥇 <b>{place(gdp_pos, gdp_total)}</b>")
         lines.append(f"   рост с {data['base_year']}: <b>{data.get('growth', 0):+.1f}%</b>")
@@ -455,12 +495,13 @@ async def panel(iso: str, year: int = None):
 
 
 def status_text() -> str:
-    cur, base = current_year(), anchor_year()
+    cur, base = current_year(), data_base_year()
     return (f"🏛 <b>РП-ЭКОНОМИКА</b>\n\n"
             f"Стартовый год базы: <b>{base}</b>\nСейчас в РП: <b>{cur}</b>\n"
             f"Пройдено лет: <b>{max(0, cur - base)}</b>\n\n"
             "База — World Bank на стартовый год. Дальше ВВП, население, армия, бюджет и госдолг "
-            "считаются по событиям, решениям игроков и войнам.\n\n"
+            "считаются по событиям, решениям игроков и войнам. После 2026 года World Bank не даёт фактов — "
+            "это РП-прогноз, а не официальные данные.\n\n"
             "Сменить базу: <code>/economy start 2000</code> (админ).")
 
 

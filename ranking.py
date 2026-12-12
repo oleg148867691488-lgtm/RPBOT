@@ -131,6 +131,16 @@ async def build_top(code: str, year: int, count: int):
     elif code == LOSSES:
         for iso, l in los.items():
             put(iso, int(l.get("killed", 0)) + int(l.get("wounded", 0)) + int(l.get("captured", 0)), "war")
+    # аннексированные территории входят в показатель победителя, а не отдельной строкой
+    for loser, winner in world.annexed_map().items():
+        if not loser or not winner or loser == winner:
+            continue
+        if loser in vals:
+            lv = vals.pop(loser)
+            if winner:
+                w = vals.setdefault(winner, {"name": _name(winner), "value": 0.0, "src": "rp"})
+                w["value"] = float(w.get("value") or 0) + float(lv.get("value") or 0)
+                w["src"] = "rp" if w.get("src") in ("rp", "wb") else w.get("src", "rp")
     rows = [{"iso": iso, **v} for iso, v in vals.items()]
     rows.sort(key=lambda r: r["value"], reverse=True)
     return rows[:count], used

@@ -166,7 +166,7 @@ async def un_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         await safe_reply(msg, f"🗳 Голос <b>{esc(ISO_RU.get(iso, iso))}</b> учтён: "
                               f"<b>{ {'yes':'за','no':'против','abstain':'воздержался'}.get(updated['votes'].get(iso), choice) }</b>\n\n"
-                              + un.panel_text(iso))
+                              + un.panel_text(iso), reply_markup=un.vote_keyboard(updated))
         return
     if sub in ("appeal", "обратиться", "помощь", "помогите"):
         if not iso:
@@ -180,7 +180,7 @@ async def un_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         await safe_reply(msg, f"🇺🇳 Обращение принято. Голосование <b>#{vote['id']}</b> открыто.\n\n" + un.panel_text(iso))
         return
-    await safe_reply(msg, un.panel_text(iso))
+    await safe_reply(msg, un.panel_text(iso), reply_markup=un.vote_keyboard(un.latest_open()))
 
 
 async def economy_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -215,8 +215,11 @@ async def mycountry_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = " ".join(context.args or [])
     if not text:
         mine = world.mycountry(user.id)
-        await safe_reply(msg, f"🏳️ Твоя страна: <b>{esc(ISO_RU.get(mine, mine))}</b>\nСменить: <code>/mycountry Россия</code>"
-                         if mine else "🏳️ Страна не задана. Пример: <code>/mycountry Россия</code>")
+        if not mine:
+            await safe_reply(msg, "🏳️ Страна не задана. Пример: <code>/mycountry Россия</code>")
+            return
+        card, markup = await ui.country_screen(user)
+        await safe_reply(msg, card, reply_markup=markup)
         return
     isos = find_countries(text)
     if not isos:
@@ -225,7 +228,9 @@ async def mycountry_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     await db.arun(world.set_mycountry, user.id, isos[0])
     await players.touch(user, force=True)
-    await safe_reply(msg, f"✅ Твоя страна: <b>{esc(ISO_RU.get(isos[0], isos[0]))}</b>")
+    card, markup = await ui.country_screen(user)
+    await safe_reply(msg, f"✅ Твоя страна: <b>{esc(ISO_RU.get(isos[0], isos[0]))}</b>\n\n{card}",
+                     reply_markup=markup)
 
 
 @staff_only
