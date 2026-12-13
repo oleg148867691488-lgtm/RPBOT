@@ -277,6 +277,14 @@ async def _get_json(url: str, params: dict, timeout: float = 20.0):
 async def fetch_indicator(iso3: str, code: str, kind: str, year: int = None):
     """Последнее доступное значение показателя (не позже указанного года)."""
     requested = int(year or datetime.now().year)
+    if requested < 1960:
+        requested = max(1917, requested)
+        import historybase
+        v = historybase.value(iso3, code, requested)
+        if v is None:
+            return None
+        return (f"историческая оценка для {iso3} ({requested}): {format_value(v, kind)} "
+                f"(World Bank за этот год не даёт данных)")
     last = min(requested, MAX_YEAR)
     data = await _get_json(
         f"{WB}/country/{iso3}/indicator/{code}",
@@ -331,8 +339,13 @@ async def real_country_ids() -> set:
 
 
 async def fetch_top(code: str, year: int, count: int):
-    """Возвращает (список записей, год данных). После MAX_YEAR будущие данные не запрашиваются."""
-    year = min(int(year), MAX_YEAR)
+    """Возвращает (список записей, год данных). До 1960 — историческая база, после MAX_YEAR — 2026."""
+    year = int(year)
+    if year < 1960:
+        year = max(1917, year)
+        import historybase
+        return historybase.rows(code, year, count), year
+    year = min(year, MAX_YEAR)
     real = await real_country_ids()
     if not real:
         return [], year
@@ -399,8 +412,13 @@ def find_countries(text: str) -> list:
 
 
 async def fetch_value(iso3: str, code: str, year: int = None):
-    """(значение, год) последнего доступного значения не позже year, либо None. После MAX_YEAR — только факт до 2026."""
+    """(значение, год) последнего доступного значения не позже year, либо None."""
     requested = int(year or datetime.now().year)
+    if requested < 1960:
+        requested = max(1917, requested)
+        import historybase
+        v = historybase.value(iso3, code, requested)
+        return (v, str(requested)) if v is not None else None
     last = min(requested, MAX_YEAR)
     data = await _get_json(
         f"{WB}/country/{iso3}/indicator/{code}",

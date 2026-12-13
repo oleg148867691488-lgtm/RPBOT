@@ -23,25 +23,32 @@ DOMAINS = {
               {"RUS": 5, "USA": 5, "CHN": 4, "FRA": 3, "JPN": 3, "IND": 3, "UKR": 2,
                "DEU": 2, "GBR": 2, "ISR": 2, "KOR": 2, "PRK": 1, "IRN": 1}),
     "nuclear": ("Ядерная программа", 22_000_000_000, 7,
-                r"ядерн|атомн|обогащ|реактор|уран|плутон|nuclear",
+                r"ядерн|атомн|обогащ|реактор|уран|плутон|nuclear|манхэттен|манхетен|manhattan",
                 {"USA": 5, "RUS": 5, "CHN": 4, "FRA": 4, "GBR": 4, "IND": 3, "PAK": 3,
                  "ISR": 3, "PRK": 3, "IRN": 2}),
     "missile": ("Ракетная программа", 12_000_000_000, 5,
-                r"ракет|баллистич|гиперзвук|крылат[аы]|missile",
+                r"ракет|баллистич|гиперзвук|крылат[аы]|рельсотрон|электромагнитн|missile",
                 {"RUS": 5, "USA": 5, "CHN": 5, "FRA": 3, "GBR": 3, "IND": 3, "PRK": 3,
                  "IRN": 3, "ISR": 3, "PAK": 2, "KOR": 2}),
     "aviation": ("Авиационная программа", 9_000_000_000, 5,
                  r"авиалайнер|самолет|самолёт|истребител|авиац|вертолет|вертолёт|aviation",
                  {"USA": 5, "RUS": 4, "FRA": 4, "CHN": 4, "GBR": 3, "DEU": 3, "JPN": 3,
                   "BRA": 2, "CAN": 2, "ITA": 2}),
+    "armor": ("Сухопутная техника", 14_000_000_000, 5,
+              r"сухопутн|танк|брон|бмп|бтр|артиллер|armor",
+              {"RUS": 5, "USA": 4, "CHN": 4, "DEU": 4, "FRA": 3, "GBR": 3, "KOR": 3,
+               "IND": 3, "ISR": 2}),
     "shipbuilding": ("Судостроительная программа", 8_000_000_000, 4,
-                     r"авианосец|подводн|корабл|судостро|флот|ship",
+                     r"авианосец|подводн|корабл|судостро|флот|крейсер|фрегат|эсминец|подлодк|ship",
                      {"CHN": 5, "KOR": 5, "JPN": 4, "USA": 4, "RUS": 3, "FRA": 3,
                       "GBR": 3, "IND": 2, "ITA": 2}),
     "cyber": ("Кибер/ИТ-программа", 2_500_000_000, 3,
-              r"кибер|искусственн\w+ интеллект|\bии\b|суперкомпьютер|программн|cyber",
+              r"кибер|искусственн\w+ интеллект|\bии\b|суперкомпьютер|программн|квантов|cyber",
               {"USA": 5, "CHN": 4, "RUS": 4, "ISR": 3, "GBR": 3, "KOR": 3, "IND": 3,
                "DEU": 2, "JPN": 2}),
+    "robotics": ("Робототехника", 5_000_000_000, 4,
+                 r"экзоскелет|робот|беспилотн|дрон|робототех|robotics",
+                 {"USA": 5, "CHN": 4, "JPN": 4, "KOR": 4, "DEU": 3, "RUS": 3, "ISR": 3}),
     "medicine": ("Медицинская программа", 2_000_000_000, 4,
                  r"вакцин|лекарств|медицин|фарма|госпитал|medicine",
                  {"USA": 5, "CHE": 4, "DEU": 4, "GBR": 4, "CHN": 3, "FRA": 3, "JPN": 3,
@@ -53,16 +60,36 @@ DOMAINS = {
                  r"завод|промышленн|машиностро|металлург|комбинат|производств",
                  {"CHN": 5, "USA": 4, "DEU": 4, "JPN": 4, "KOR": 3, "RUS": 3, "IND": 3}),
     "infrastructure": ("Инфраструктурный проект", 3_500_000_000, 3,
-                       r"железн|дорог|мост|порт|тоннел|метро|инфраструктур",
+                       r"железн|дорог|мост|порт|тоннел|метро|инфраструктур|высокоскоростн|магистрал|железнодорожн",
                        {"CHN": 5, "USA": 3, "JPN": 4, "DEU": 3, "FRA": 3, "RUS": 2, "IND": 2}),
 }
 PROJECT_RE = re.compile("|".join(v[3] for v in DOMAINS.values()), re.I)
-INTENT_RE = re.compile(r"программ|проект|строительств|строит|запуск|начал|объявил|объявля|созда|разработ|план|возвед|введет|введёт", re.I)
+INTENT_RE = re.compile(r"проект|программ|строительств|строит|постро|построй|сооруж|разработ|созда|запуск|производств|верф|возвед|введет|введёт|испытан|модерниз|реализ", re.I)
+# «Украина начинает кампанию мобилизации» — это не проект. Такие формулировки
+# не должны запускать оценку стоимости и срока.
+ACTION_RE = re.compile(
+    r"мобилизац|призыв|конскрипц|военн\w* (?:кампани|операц|положени)|"
+    r"кампани\w* (?:мобилизац|призыв)|наступлен|учени|парад|протест|забастов", re.I)
+MOBILIZATION_RE = re.compile(r"мобилизац|призыв|конскрипц|кампани\w* (?:мобилизац|призыв)", re.I)
+STRONG_PROJECT_RE = re.compile(
+    r"проект|строительств|строит|постро|построй|сооруж|разработ|созда|запуск|"
+    r"производств|верф|возвед|модерниз|реализ", re.I)
 
 
 def detect(text: str):
+    text = text or ""
+    if MOBILIZATION_RE.search(text) and not STRONG_PROJECT_RE.search(text):
+        return None
+    if ACTION_RE.search(text) and not INTENT_RE.search(text):
+        return None
+    # «атомная подводная лодка» — это судостроение, а не ядерная программа;
+    # «сухопутный крейсер» — сухопутная техника, а не флот.
+    if re.search(r"сухопутн", text, re.I):
+        return "armor"
+    if re.search(r"подводн|авианосец|корабл|судостро|флот|крейсер|фрегат|эсминец|подлодк", text, re.I):
+        return "shipbuilding"
     for key, (_label, _cost, _years, rx, _known) in DOMAINS.items():
-        if re.search(rx, text or "", re.I):
+        if re.search(rx, text, re.I):
             return key
     return None
 
@@ -124,6 +151,12 @@ async def _gdp_live(iso: str) -> float:
 async def analyze(iso: str, text: str):
     domain = detect(text)
     if not domain:
+        if MOBILIZATION_RE.search(text or "") and not STRONG_PROJECT_RE.search(text or ""):
+            return None, ("Это похоже на военно-политическое действие или мобилизацию, "
+                          "а не на проект. Такие новости учитываются в обществе и экономике.")
+        if ACTION_RE.search(text or "") and not INTENT_RE.search(text or ""):
+            return None, ("Это похоже на военно-политическое действие, а не на проект. "
+                          "Такие новости учитываются в обществе и экономике.")
         return None, "Не понял тип проекта. Напиши, например: «космическая программа», «ядерная программа», «авиалайнер», «завод»."
     label, base_cost, base_years, _rx, _known = DOMAINS[domain]
     base_exp = _base_exp(iso, domain)
@@ -171,7 +204,12 @@ def format_estimate(iso: str, est: dict) -> str:
 
 async def auto_reply(message, tags, text: str):
     """Если в факте/новости объявлен проект — сразу дать ориентир по стране из тегов."""
-    if not PROJECT_RE.search(text or "") or not INTENT_RE.search(text or ""):
+    text = text or ""
+    if MOBILIZATION_RE.search(text) and not STRONG_PROJECT_RE.search(text):
+        return
+    if ACTION_RE.search(text) and not INTENT_RE.search(text):
+        return
+    if not PROJECT_RE.search(text) or not INTENT_RE.search(text):
         return
     from tg import safe_reply
     from worldbank import find_countries

@@ -470,7 +470,7 @@ def reset_players_and_wars():
     """Очистка всей памяти: страны игроков и войны (вместе с союзами, вассалами и аннексиями) сбрасываются вместе с фактами."""
     for key, empty in (("mycountry", "{}"), ("wars", "[]"), ("war_allies", "{}"), ("aiwar_state", "{}"), ("aiwar_req", "{}"),
                        ("alliances", "[]"), ("vassals", "{}"), ("annexed", "{}"), ("war_losses", "{}"),
-                       ("society", "{}"), ("army_march", "{}")):
+                       ("society", "{}"), ("army_march", "{}"), ("nuclear", "{}"), ("experiments", "{}")):
         db.set_setting(key, empty)
     db.execute("DELETE FROM war_moves")
     db.execute("DELETE FROM war_state")

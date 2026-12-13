@@ -59,6 +59,7 @@ EVENT_ECON = {
     "blackout": (-0.8, 0.0, 0.0), "industrial": (-0.9, -0.1, 0.0), "refugees": (-0.6, -0.3, 0.0),
     "embassy": (-0.5, 0.0, 0.0), "energy": (-0.6, 0.0, 0.0), "leak": (-0.4, 0.0, 0.0),
     "crime": (-0.4, 0.0, 0.0), "history": (-1.5, -0.3, 0.0),
+    "nuclear": (-5.0, -1.0, -1.5),          # ядерный удар: тяжёлый удар по экономике и армии
 }
 
 BASE_GROWTH = {"gdp": 0.018, "pop": 0.007, "army": 0.010}
@@ -96,7 +97,7 @@ def anchor_year() -> int:
             base = cur - max(0, days)
         except (TypeError, ValueError):
             base = cur
-    base = max(1960, base)
+    base = max(1917, base)
     return min(base, cur) if cur else base
 
 
@@ -115,7 +116,10 @@ _ECON_RE = re.compile(
 
 
 async def _base_map(code: str, year: int):
-    """{ISO: значение World Bank} на базовый год. Нет сети/данных — пустой словарь."""
+    """{ISO: значение World Bank} на базовый год. До 1960 — историческая база."""
+    if year < 1960:
+        import historybase
+        return historybase.values(code, year)
     from worldbank import fetch_top
     rows, _used = await fetch_top(code, year, 400)
     out = {}
@@ -258,11 +262,12 @@ async def _build_snapshot(year: int) -> dict:
             )
             row["annexed"] = sorted(annexed_owners.get(iso, []))
             row["forecast"] = forecast
+            row["historical"] = year < 1960
             countries[iso] = row
         except Exception:
             log.exception("Экономика страны %s не посчиталась", iso)
     return {"year": year, "anchor": anchor, "base_year": base_year, "forecast": forecast,
-            "current": is_current, "countries": countries}
+            "historical": base_year < 1960, "current": is_current, "countries": countries}
 
 
 def _country_row(iso, year, base_year, is_current, gdp0, pop0, army0, milex0, debt_ratio,
@@ -449,7 +454,8 @@ async def panel(iso: str, year: int = None):
     budget = data.get("budget")
     debt_pct = data.get("debt_pct")
     lines = [f"🏛 <b>ЭКОНОМИКА · {esc(name)}</b>",
-             f"<i>{data['base_year']} → {year} · база World Bank + РП-события"
+             f"<i>{data['base_year']} → {year} · "
+             + ("историческая база-оценка" if data.get("historical") else "база World Bank + РП-события")
              + (" · прогноз после 2026" if data.get("forecast") else "") + "</i>",
              "━━━━━━━━━━━━━━━━"]
     if data.get("annexed"):
@@ -489,7 +495,7 @@ async def panel(iso: str, year: int = None):
         lines.append("⚠️ <b>Дефицит:</b> госдолг растёт. Профицит появится при росте доходов или сокращении расходов.")
     elif budget is not None:
         lines.append("✅ <b>Профицит:</b> госдолг снижается.")
-    lines.append("<i>Модель: база World Bank на стартовый год + рост, события, решения, войны и напряжённость.</i>")
+    lines.append("<i>Модель: историческая база-оценка до 1960 / World Bank с 1960 + рост, события, решения, войны и напряжённость.</i>")
     return "\n".join(lines), {"year": year, "anchor": snap["anchor"], "iso": iso,
                               "empty": False, "gdp": gdp, "budget": budget, "debt": debt}
 
@@ -499,10 +505,10 @@ def status_text() -> str:
     return (f"🏛 <b>РП-ЭКОНОМИКА</b>\n\n"
             f"Стартовый год базы: <b>{base}</b>\nСейчас в РП: <b>{cur}</b>\n"
             f"Пройдено лет: <b>{max(0, cur - base)}</b>\n\n"
-            "База — World Bank на стартовый год. Дальше ВВП, население, армия, бюджет и госдолг "
-            "считаются по событиям, решениям игроков и войнам. После 2026 года World Bank не даёт фактов — "
-            "это РП-прогноз, а не официальные данные.\n\n"
-            "Сменить базу: <code>/economy start 2000</code> (админ).")
+            "Для 1917–1959 используется историческая база-оценка; с 1960 — World Bank. "
+            "Дальше ВВП, население, армия, бюджет и госдолг считаются по событиям, решениям игроков и войнам. "
+            "После 2026 года World Bank не даёт фактов — это РП-прогноз, а не официальные данные.\n\n"
+            "Сменить базу: <code>/economy start 1917</code> (админ).")
 
 
 

@@ -137,7 +137,7 @@ WIKI_VIOLENT = {
 }
 # виды обычных событий с насилием или бедствием: к ним прикладывается общий вид столицы (без людей), если включено violent
 VIOLENT_KINDS = {"terror", "attack", "military", "war", "coup", "mutiny", "incident", "shock", "disaster", "pandemic", "refugees", "crime",
-                 "infra_hit", "blockade", "drills", "spy", "death", "industrial"}
+                 "infra_hit", "blockade", "drills", "spy", "death", "industrial", "nuclear"}
 
 
 async def find(eid: str):

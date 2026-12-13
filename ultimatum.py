@@ -214,7 +214,7 @@ async def _shield(tgt: str, dem: str, p_dem: float, year) -> float:
     return best
 
 
-def _roll(ratio: float, agg: int, shield: float, stretched: bool):
+def _roll(ratio: float, agg: int, shield: float, stretched: bool, threat: bool = False):
     """Решение по расчёту: (решение, шанс уступки)."""
     p = (.85 if ratio >= 30 else .78 if ratio >= 15 else .68 if ratio >= 8 else .5 if ratio >= 4
          else .32 if ratio >= 2 else .2 if ratio >= 1 else .08)
@@ -223,6 +223,8 @@ def _roll(ratio: float, agg: int, shield: float, stretched: bool):
     p -= shield
     if stretched:                                     # страна уже воюет — ей не до новой войны
         p += 0.08
+    if threat:                                        # ядерный шантаж заметно повышает шанс уступки
+        p += 0.20
     p = max(0.03, min(0.95, p))
     u = random.random()
     if u < p * 0.55:
@@ -396,7 +398,12 @@ async def answer_ultimatum(update, context, raw: str):
                     shield = max(shield, b_shield) if b_shield >= 0 else shield + b_shield     # b_shield < 0 — страна одна (изоляция)
                     proj, proj_why = geo.projection(dem, iso)              # расстояние и анклавы: давить издалека труднее
                     eff = ratio * proj * (p_tgt / (p_tgt + 0.8 * b_power))   # союзники по блоку добавляются к силе обороняющейся
-                    decision, p = _roll(eff, agg, shield, world.at_war(iso))
+                    try:
+                        import nuclear
+                        nuke_threat = nuclear.threat_active(dem)
+                    except Exception:
+                        nuke_threat = False
+                    decision, p = _roll(eff, agg, shield, world.at_war(iso), nuke_threat)
                     strong, weak = (_name(dem), _name(iso)) if ratio >= 1 else (_name(iso), _name(dem))
                     k = ratio if ratio >= 1 else 1 / ratio
                     power_txt = (f"По {basis_d} {strong} сильнее {weak} примерно в {k:.0f} раз. Достижимость: {proj_why} "

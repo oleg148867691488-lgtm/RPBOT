@@ -451,6 +451,57 @@ def _front_points(proj, ra, rb, a, b):
     return pts, adjacent, (int(cx), int(cy))
 
 
+def _control(w):
+    try:
+        ctl = json.loads(w.get("control") or "{}")
+    except (TypeError, ValueError):
+        ctl = {}
+    if not isinstance(ctl, dict):
+        ctl = {}
+    return ctl
+
+
+def _km_per_px(proj, bounds):
+    lon0, lat0, lon1, lat1 = bounds
+    mid = (lat0 + lat1) / 2
+    km = 111.32 * max(0.1, math.cos(math.radians(_clamp(mid, -80, 80)))) * max(1e-6, lon1 - lon0)
+    return km / max(1.0, proj.rect[2] - proj.rect[0])
+
+
+def _front_shift(proj, ra, rb, a, b, ctl):
+    """Сдвиг фронта в пикселях и накопленное продвижение по данным вердикта."""
+    adv = ctl.get("adv") if isinstance(ctl.get("adv"), dict) else {}
+    occ_a = [x for x in (ctl.get("A") or []) if str(x).strip()]
+    occ_b = [x for x in (ctl.get("B") or []) if str(x).strip()]
+
+    def num(x):
+        try:
+            return float(x or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    km_a, km_b = num(adv.get("A")), num(adv.get("B"))
+    if not km_a and not km_b and (occ_a or occ_b):
+        km_a, km_b = len(occ_a) * 7.0, len(occ_b) * 7.0
+    net = km_a - km_b
+    # на карте километры подчёркиваем визуально, но не даём фронту уехать за пределы театра
+    kmpp = _km_per_px(proj, (proj.lon0, _inv_merc(proj.m1), proj.lon1, _inv_merc(proj.m0)))
+    ppk = max(.65, min(4.0, 1.0 / max(.25, kmpp)))
+    px = int(max(-120, min(120, net * ppk * 1.35)))
+    if not px and (occ_a or occ_b):
+        px = 10 if len(occ_a) > len(occ_b) else -10 if len(occ_b) > len(occ_a) else 0
+    dx = dy = 0.0
+    if ra and rb:
+        ca, cb = proj.xy(*_centroid(ra)), proj.xy(*_centroid(rb))
+        dx, dy = cb[0] - ca[0], cb[1] - ca[1]
+        ln = max(1.0, (dx * dx + dy * dy) ** .5)
+        dx, dy = dx / ln, dy / ln
+    return px, dx, dy, km_a, km_b
+
+
+def _shift_points(pts, dx, dy, px):
+    return [(int(x + dx * px), int(y + dy * px)) for x, y in pts]
+
 def _draw_land(base, proj, bounds, a, b, allies_a, allies_b, owned_a=None, owned_b=None):
     """Рисует воду, контуры стран, фактуру и границы."""
     from PIL import Image, ImageDraw, ImageFilter
@@ -524,6 +575,64 @@ def _draw_land(base, proj, bounds, a, b, allies_a, allies_b, owned_a=None, owned
     ImageDraw.Draw(clip).rectangle(proj.rect, fill=255)
     land.putalpha(ImageChops.multiply(land.getchannel("A"), clip))
     return Image.alpha_composite(base.convert("RGBA"), land), visible
+
+
+def _country_mask(size, proj, rec):
+    from PIL import Image, ImageDraw
+    mask = Image.new("L", size, 0)
+    if not rec:
+        return mask
+    md = ImageDraw.Draw(mask)
+    for ring in rec["rings"]:
+        pts = proj.ring(ring)
+        if len(pts) >= 3:
+            md.polygon(pts, fill=255)
+    return mask
+
+
+def _draw_occupation(img, proj, enemy_rec, old_pts, new_pts, color, pockets=()):
+    """Занятая полоса: цвет наступающего + чёрная диагональная штриховка, обрезанная по территории врага."""
+    from PIL import Image, ImageDraw, ImageChops, ImageFilter
+    if not enemy_rec or len(old_pts) < 2:
+        return img
+    size = img.size
+    zone = Image.new("L", size, 0)
+    zd = ImageDraw.Draw(zone)
+    n = min(len(old_pts), len(new_pts))
+    for i in range(n - 1):
+        quad = [old_pts[i], old_pts[i + 1], new_pts[i + 1], new_pts[i]]
+        zd.polygon(quad, fill=255)
+    for (x, y) in pockets:
+        zd.ellipse([x - 13, y - 9, x + 13, y + 9], fill=255)
+    zone = ImageChops.multiply(zone, _country_mask(size, proj, enemy_rec))
+    if not zone.getbbox():
+        return img
+    fill = Image.new("RGBA", size, (*color, 205))
+    fill.putalpha(zone.point(lambda v: int(v * .78)))
+    img = Image.alpha_composite(img, fill)
+    hatch = Image.new("RGBA", size, (0, 0, 0, 0))
+    hd = ImageDraw.Draw(hatch)
+    for off in range(-size[1], size[0] + size[1], 15):
+        hd.line([(off, 0), (off + size[1], size[1])], fill=(5, 13, 20, 190), width=2)
+    hatch.putalpha(ImageChops.multiply(hatch.getchannel("A"), zone.point(lambda v: int(v * .72))))
+    img = Image.alpha_composite(img, hatch)
+    # тонкий тёмный контур у зоны
+    edge = ImageChops.subtract(zone, zone.filter(ImageFilter.MinFilter(5)))
+    outline = Image.new("RGBA", size, (10, 18, 24, 0))
+    outline.putalpha(edge.point(lambda v: int(v * .9)))
+    return Image.alpha_composite(img, outline)
+
+
+def _battle_marks(draw, pts, color_a=A_EDGE, color_b=B_EDGE):
+    """Вспышки/бои на линии фронта, чтобы карта не выглядела пустой схемой."""
+    if len(pts) < 4:
+        return
+    for k in (len(pts) // 4, len(pts) // 2, len(pts) * 3 // 4):
+        x, y = pts[k]
+        for r, col in ((16, (255, 115, 55, 80)), (9, (255, 174, 70, 180)), (4, (255, 238, 170, 245))):
+            draw.ellipse([x - r, y - r, x + r, y + r], fill=col)
+        draw.line([(x - 12, y), (x + 12, y)], fill=(255, 235, 180, 230), width=2)
+        draw.line([(x, y - 12), (x, y + 12)], fill=(255, 235, 180, 230), width=2)
 
 
 def _draw_front(draw, pts, adjacent=True):
@@ -672,21 +781,50 @@ def build(w: dict):
             _text(d, (x + 1, y + 1), sea, _font(14), (3, 10, 18), anchor="mm")
             _text(d, (x, y), sea, _font(14), (116, 163, 178), anchor="mm")
 
+    ctl = _control(w)
     pts, adjacent, center = _front_points(proj, ra, rb, a, b)
+    shift_px, shx, shy, km_a, km_b = _front_shift(proj, ra, rb, a, b, ctl)
+    shifted = _shift_points(pts, shx, shy, shift_px) if pts else []
     if pts:
-        _draw_front(d, pts, adjacent)
+        # призрачная прежняя линия и текущая линия после сдвига фронта
+        if abs(shift_px) >= 2:
+            _dashed(d, pts, (176, 188, 192, 110), width=2, dash=8, gap=8)
+        if adjacent and abs(shift_px) >= 2:
+            depth = max(22, min(110, abs(shift_px) * 2 + 16))
+            sign = 1 if shift_px > 0 else -1
+            zone_pts = _shift_points(pts, shx, shy, depth if shift_px > 0 else -depth)
+            occupied_side = "A" if shift_px > 0 else "B"
+            names = [str(x) for x in (ctl.get(occupied_side) or []) if str(x).strip()]
+            pockets = []
+            for j, _nm in enumerate(names[:4]):
+                idx = int((j + .5) / max(1, len(names)) * (len(pts) - 1))
+                px_, py_ = pts[max(0, min(len(pts) - 1, idx))]
+                pockets.append((px_ + shx * depth * .65 * sign, py_ + shy * depth * .65 * sign))
+            if shift_px > 0 and _country(b):
+                img = _draw_occupation(img, proj, _country(b), pts, zone_pts, A_FILL, pockets)
+            elif shift_px < 0 and _country(a):
+                img = _draw_occupation(img, proj, _country(a), pts, zone_pts, B_FILL, pockets)
+            d = ImageDraw.Draw(img, "RGBA")
+            for j, nm in enumerate(names[:4]):
+                try:
+                    px_, py_ = pockets[j]
+                    _label(d, (int(px_), int(py_ - 18)), f"⚑ {nm}", _font(12, True),
+                           A_EDGE if shift_px > 0 else B_EDGE, [])
+                except (IndexError, TypeError):
+                    pass
+            if abs(shift_px) >= 2:
+                _dashed(d, pts, (176, 188, 192, 135), width=2, dash=8, gap=8)
+        _draw_front(d, shifted or pts, adjacent)
+        _battle_marks(d, shifted or pts)
         if center:
-            cx, cy = center
+            cx, cy = center[0] + int(shx * shift_px), center[1] + int(shy * shift_px)
             d.ellipse([cx - 14, cy - 14, cx + 14, cy + 14], outline=GOLD, width=3)
             d.line([(cx - 9, cy), (cx + 9, cy)], fill=GOLD, width=2)
             d.line([(cx, cy - 9), (cx, cy + 9)], fill=GOLD, width=2)
             _pill(d, (cx + 19, cy - 10), "БОИ" if adjacent else "ОСЬ ТВД", _font(13, True), GOLD)
+            center = (cx, cy)
 
     # стрелки наступления из накопленного продвижения
-    try:
-        ctl = json.loads(w.get("control") or "{}")
-    except ValueError:
-        ctl = {}
     adv = ctl.get("adv") if isinstance(ctl.get("adv"), dict) else {}
     for side, rec, color, nm in (("A", ra, A_EDGE, na), ("B", rb, B_EDGE, nb)):
         try:
@@ -743,11 +881,12 @@ def build(w: dict):
     _scale(d, proj, bounds)
 
     # легенда
-    lx0, ly0, lx1, ly1 = MAP[2] - 390, MAP[1] + 18, MAP[2] - 18, MAP[1] + 190
+    lx0, ly0, lx1, ly1 = MAP[2] - 390, MAP[1] + 18, MAP[2] - 18, MAP[1] + 228
     d.rounded_rectangle([lx0, ly0, lx1, ly1], radius=9, fill=(6, 14, 24, 225), outline=(74, 105, 120, 220), width=1)
     _text(d, (lx0 + 16, ly0 + 11), "ЛЕГЕНДА", _font(16, True), GOLD)
     items = [(A_EDGE, f"A · {_short(na, 16)}", "сторона A"), (B_EDGE, f"B · {_short(nb, 16)}", "сторона B"),
-             (GOLD, "линия фронта", "бои / соприкосновение"), (CAP, "столица", "звезда")]
+             (GOLD, "линия фронта", "бои / соприкосновение"), (CAP, "столица", "звезда"),
+             (A_FILL, "занято", "цвет + чёрная штриховка")]
     yy = ly0 + 40
     for color, title, sub in items:
         if title == "столица":
@@ -755,6 +894,10 @@ def build(w: dict):
         elif title == "линия фронта":
             d.line([(lx0 + 14, yy + 6), (lx0 + 37, yy + 6)], fill=GOLD, width=4)
             d.line([(lx0 + 14, yy + 1), (lx0 + 37, yy + 11)], fill=(255, 145, 100), width=1)
+        elif title == "занято":
+            d.rectangle([lx0 + 14, yy - 2, lx0 + 37, yy + 14], fill=(*A_FILL, 255))
+            for off in range(lx0 + 12, lx0 + 40, 5):
+                d.line([(off, yy + 15), (off + 10, yy - 3)], fill=(5, 13, 20, 220), width=2)
         else:
             d.rectangle([lx0 + 14, yy - 2, lx0 + 37, yy + 14], fill=color)
         _text(d, (lx0 + 50, yy - 2), title, _font(14, True), WHITE)
@@ -787,11 +930,13 @@ def build(w: dict):
     fy = MAP[3] + 20
     front_txt = str(w.get("front") or "Фронт ещё не определён.")
     forces_txt = str(w.get("forces") or "Силы не заданы.")
+    shift_txt = f"Сдвиг: A +{km_a:.0f} км · B +{km_b:.0f} км"
     control = ctl if isinstance(ctl, dict) else {}
     ca = ", ".join(str(x) for x in (control.get("A") or [])[:6]) or "—"
     cb = ", ".join(str(x) for x in (control.get("B") or [])[:6]) or "—"
     _panel(d, (MAP[0], fy, MAP[0] + 620, H - 22), "ЛИНИЯ ФРОНТА",
-           [(_short(x, 72), _font(15), MUTED) for x in _wrap(front_txt, 70)[:3]], GOLD)
+           [(_short(x, 72), _font(15), MUTED) for x in _wrap(front_txt, 70)[:2]]
+           + [(shift_txt, _font(14, True), GOLD)], GOLD)
     _panel(d, (MAP[0] + 636, fy, MAP[0] + 1060, H - 22), "СИЛЫ НА ФРОНТЕ",
            [(f"A · {_name(a)}: {_fmt_int(fnum.get('A'))}", _font(15, True), A_EDGE),
             (f"B · {_name(b)}: {_fmt_int(fnum.get('B'))}", _font(15, True), B_EDGE),
@@ -806,7 +951,8 @@ def build(w: dict):
     img.convert("RGB").save(out, format="PNG")
     caption = (f"🗺 <b>Карта войны · {esc(na)} ↔ {esc(nb)}</b>\n"
                f"🔁 Ход: <b>{w.get('turn') or 0}</b> · 🎯 Театр военных действий\n"
-               f"🧭 <b>Фронт:</b> {esc(_short(front_txt, 220))}\n")
+               f"🧭 <b>Фронт:</b> {esc(_short(front_txt, 220))}\n"
+               f"📈 <b>{esc(shift_txt)}</b>\n")
     ann_a, ann_b = world.annexed_by(a), world.annexed_by(b)
     if ann_a:
         caption += f"🏴 <b>В составе A:</b> {esc(', '.join(_name(x) for x in ann_a[:8]))}\n"

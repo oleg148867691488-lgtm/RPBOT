@@ -119,6 +119,12 @@ def ai_decision(oid):
     else:
         p = 0.15
     p = min(0.95, p + min(0.15, turn * 0.02))
+    try:
+        import nuclear
+        if nuclear.threat_active(o["from"]):
+            p = min(0.98, p + 0.25)          # ядерный шантаж повышает шанс уступок
+    except Exception:
+        pass
     return random.random() < p
 
 

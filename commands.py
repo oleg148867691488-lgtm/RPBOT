@@ -154,6 +154,12 @@ def text_help(bot_username: str = "") -> str:
         "<code>/economy</code> — экономика твоей страны: ВВП, население, армия, бюджет, госдолг и места в мире.\n"
         "<code>/resource</code> — ресурсы страны, доли в мире, фиксация цены: <code>/resource price золото 1500</code>.\n"
         "<code>/project космическая программа</code> — цена и срок проекта с учётом опыта страны (можно указать страну).\n"
+        "<code>/nuclear</code> — экспериментальный проект «Манхэттен», ядерный арсенал, полигоны и запуск; "
+        "коды запуска приходят в личку, подтверждение — <code>/nukecode 123456</code>.\n"
+        "<code>/experiments</code> — другие экспериментальные проекты: сухопутный крейсер, "
+        "атомные подводные лодки, авианосец, рельсотрон и т.п.\n"
+
+
         "<code>/un</code> — ООН: голосования, веса стран и кто как голосует; голосуй кнопками под новостью или <code>/un vote yes|no|abstain</code>.\n"
         "<code>/op</code> — покушение: опиши операцию своими словами, ИИ-ГМ оценит план (хороший/средний/слабый).\n"
         "<code>/mycountry</code> — полная карточка твоей страны; <code>/mycountry Россия</code> — выбрать/сменить страну.\n"
@@ -207,7 +213,7 @@ def text_help(bot_username: str = "") -> str:
         "/autosecret [on|off] — автосекретность новостей (по умолчанию выключена: бот ничего не прячет и не удаляет)\n"
         "/rollbackpost [@ник|ID] или «откат поста» — откатить ПОСТ игрока (удалить из фактов и отменить влияние на защиту)\n"
         "🔹 <b>Для владельцев</b>\n"
-        "/economy start 2000 — стартовый год базы World Bank для РП-экономики (ВВП/население/армия/бюджет/долг)\n"
+        "/economy start 1917 — стартовый год РП-экономики (1917–1959 — историческая база-оценка, с 1960 — World Bank)\n"
         "/player [ID|@ник] — карточка игрока: страна, роль, факты, вердикты, НРП, операции (можно реплаем)\n"
         "/promote ID · /demote ID — повысить игрока до админа / понизить обратно (главный владелец)\n"
         "/clear_facts · /deltag тег · /addadmin · /deladmin (главный владелец)\n"
@@ -555,10 +561,10 @@ async def year_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     try:
         year = int(args[0])
-        if not 1900 <= year <= 2100:
+        if not 1917 <= year <= 2100:
             raise ValueError
     except ValueError:
-        await safe_reply(msg, "❌ Год должен быть числом от 1900 до 2100. Пример: <code>/year 2010</code>")
+        await safe_reply(msg, "❌ Год должен быть числом от 1917 до 2100. Пример: <code>/year 1917</code>")
         return
     now = await db.arun(set_rp_year, year)
     await safe_reply(
@@ -681,6 +687,7 @@ async def top_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     rp = get_rp_datetime()
     ym = re.search(r"\b(19\d{2}|20\d{2})\b", text)
     year = int(ym.group(1)) if ym else (rp["year"] or 2010)
+    year = max(1917, year)
     rest = text.replace(ym.group(0), " ", 1) if ym else text
 
     cm = re.search(r"\b(\d{1,2})\b", rest)           # год уже вырезан, поэтому он не примется за количество
@@ -699,6 +706,8 @@ async def top_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         note = f" — данных за {year} нет" if used_year != year else ""
         if year > 2026:
             note += " · после 2026 — РП-прогноз"
+        if year < 1960:
+            note += " · историческая база-оценка"
         lines.append(f"📊 <b>ТОП-{len(rows)} СТРАН ПО {esc(label.upper())}</b> ({used_year} год{note})\n")
         lines.append(f"<b>Источники:</b> {ranking.legend(rows)}")
         for i, r in enumerate(rows, 1):

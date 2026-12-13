@@ -46,6 +46,8 @@ import finance
 import gamecmds as gc
 import ui
 import un
+import nuclear
+import experiments
 import wars
 import worldbank
 from handlers import handle_message, verdict_command
@@ -125,6 +127,9 @@ async def post_init(app: Application):
         BotCommand("resource", "Ресурсы, цены и месторождения"),
         BotCommand("project", "Оценка стоимости и срока проекта"),
         BotCommand("un", "ООН: голосования и панель"),
+        BotCommand("nuclear", "Ядерный проект и арсенал"),
+        BotCommand("nukecode", "Подтвердить запуск кодом из лички"),
+        BotCommand("experiments", "Экспериментальные проекты страны"),
         BotCommand("op", "Тайная операция"),
         BotCommand("spy", "Шпионаж: кража секретов"),
         BotCommand("intel", "Прокачать разведку страны"),
@@ -281,6 +286,9 @@ def main():
     app.add_handler(CommandHandler(["resource", "resources"], gc.resource_command))
     app.add_handler(CommandHandler(["project", "proekt"], gc.project_command))
     app.add_handler(CommandHandler(["un", "oon"], gc.un_command))
+    app.add_handler(CommandHandler(["nuclear", "nuke"], nuclear.nuclear_command))
+    app.add_handler(CommandHandler("nukecode", nuclear.code_command))
+    app.add_handler(CommandHandler(["experiments", "experimental", "exp", "projects"], experiments.command))
     app.add_handler(CommandHandler("mycountry", gc.mycountry_command))
     app.add_handler(CommandHandler("myorg", players.myorg_command))
     app.add_handler(CommandHandler("myperson", persons.myperson_command))
@@ -332,6 +340,8 @@ def main():
     app.add_handler(MessageHandler((filters.TEXT | filters.CAPTION) & ~filters.COMMAND, handle_message))
     app.add_handler(CallbackQueryHandler(ui.ui_callback, pattern=r"^ui:"))
     app.add_handler(CallbackQueryHandler(un.callback, pattern=r"^un:"))
+    app.add_handler(CallbackQueryHandler(nuclear.callback, pattern=r"^nuc:"))
+    app.add_handler(CallbackQueryHandler(experiments.callback, pattern=r"^exp:"))
     app.add_handler(CallbackQueryHandler(agencyui.callback, pattern=r"^ag:"))
     app.add_handler(CallbackQueryHandler(aiwars.callback, pattern=r"^aw:"))
     app.add_handler(CallbackQueryHandler(ownerpanel.callback, pattern=r"^ow:"))

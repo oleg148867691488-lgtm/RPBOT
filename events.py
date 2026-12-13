@@ -151,6 +151,7 @@ EMOJI["peace"] = "🕊"
 EMOJI["military"] = "🚀"
 EMOJI["war"] = "⚔️"
 EMOJI["spy"] = "🕶"
+EMOJI["nuclear"] = "☢️"
 
 ALIASES = {
     "теракт": "terror", "терракт": "terror", "кибер": "cyber", "хакер": "cyber", "взлом": "cyber",

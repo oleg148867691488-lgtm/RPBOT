@@ -138,6 +138,8 @@ async def top_screen(m: str, n: int, y: int):
     rows, used = await ranking.build_top(code, y, n)
     anchor = economy.data_base_year()
     model_note = f" · РП-модель, база {anchor}" if code in economy.DYNAMIC_CODES else ""
+    if anchor < 1960:
+        model_note += " · историческая база"
     if y > MAX_YEAR:
         model_note += " · прогноз после 2026"
     lines = [hdr("🏆", f"Топ-{n}: {label}",
@@ -158,9 +160,9 @@ async def top_screen(m: str, n: int, y: int):
     metric_row = [B(("• " if k == m else "") + f"{v[4]} {v[3]}", callback_data=f"ui:top:{k}:{n}:{y}")
                   for k, v in METRICS.items()]
     count_row = [B(("• " if c == n else "") + f"Топ-{c}", callback_data=f"ui:top:{m}:{c}:{y}") for c in (5, 10, 20)]
-    cur = datetime.now().year
-    year_row = [B(f"⏪ {max(1960, y - 5)}", callback_data=f"ui:top:{m}:{n}:{max(1960, y - 5)}"),
-                B(f"‹ {max(1960, y - 1)}", callback_data=f"ui:top:{m}:{n}:{max(1960, y - 1)}"),
+    cur = max(datetime.now().year, get_rp_datetime().get("year") or 0)
+    year_row = [B(f"⏪ {max(1917, y - 5)}", callback_data=f"ui:top:{m}:{n}:{max(1917, y - 5)}"),
+                B(f"‹ {max(1917, y - 1)}", callback_data=f"ui:top:{m}:{n}:{max(1917, y - 1)}"),
                 B(f"{min(cur, y + 1)} ›", callback_data=f"ui:top:{m}:{n}:{min(cur, y + 1)}"),
                 B(f"{min(cur, y + 5)} ⏩", callback_data=f"ui:top:{m}:{n}:{min(cur, y + 5)}")]
     metric_rows = [metric_row[i:i + 3] for i in range(0, len(metric_row), 3)]
@@ -409,7 +411,7 @@ async def ui_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         m = p[2] if len(p) > 2 and p[2] in METRICS else "g"
         n = int(p[3]) if len(p) > 3 and p[3].isdigit() else 10
         y = int(p[4]) if len(p) > 4 and p[4].isdigit() else (rp["year"] or 2010)
-        y = min(max(y, 1960), datetime.now().year)
+        y = min(max(y, 1917), max(datetime.now().year, rp["year"] or 0))
         await edit_html(q, "⏳ <i>Загружаю данные World Bank…</i>")
         text, markup = await top_screen(m, n, y)
         await edit_html(q, text, markup)
@@ -675,14 +677,14 @@ async def timeline_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # =====================================================================
 
 async def vs_screen(a: str, b: str, y: int):
-    y = min(max(y, 1960), datetime.now().year)
+    y = min(max(y, 1917), max(datetime.now().year, get_rp_datetime().get("year") or 0))
     na, nb = ISO_RU.get(a, a), ISO_RU.get(b, b)
     res = await asyncio.gather(*[
         fetch_value(iso, code, y) for _, code, _, _ in VS_METRICS for iso in (a, b)
     ])
     if not any(res):
         return ("❌ World Bank не вернул данных для этих стран. Попробуй другой год.",
-                kb([B(f"⏪ {y - 5}", callback_data=f"ui:vs:{a}:{b}:{max(1960, y - 5)}")], HOME))
+                kb([B(f"⏪ {y - 5}", callback_data=f"ui:vs:{a}:{b}:{max(1917, y - 5)}")], HOME))
 
     w = 12
 
@@ -721,10 +723,11 @@ async def vs_screen(a: str, b: str, y: int):
         f"<pre>{esc(chr(10).join(table))}</pre>\n"
         f"{verdict}\n"
         f"📚 Фактов в базе РП: <b>{counts[a]}</b> — <b>{counts[b]}</b>\n"
-        "<i>▲ — лучше. Данные World Bank, ближайший доступный год.</i>"
+        + ("<i>▲ — лучше. Историческая база-оценка до 1960.</i>" if y < 1960 else
+           "<i>▲ — лучше. Данные World Bank, ближайший доступный год.</i>")
     )
-    nav = [B(f"⏪ {max(1960, y - 5)}", callback_data=f"ui:vs:{a}:{b}:{max(1960, y - 5)}"),
-           B(f"‹ {max(1960, y - 1)}", callback_data=f"ui:vs:{a}:{b}:{max(1960, y - 1)}"),
+    nav = [B(f"⏪ {max(1917, y - 5)}", callback_data=f"ui:vs:{a}:{b}:{max(1917, y - 5)}"),
+           B(f"‹ {max(1917, y - 1)}", callback_data=f"ui:vs:{a}:{b}:{max(1917, y - 1)}"),
            B(f"{y + 1} ›", callback_data=f"ui:vs:{a}:{b}:{y + 1}"),
            B(f"{y + 5} ⏩", callback_data=f"ui:vs:{a}:{b}:{y + 5}")]
     return text, kb(nav, HOME)
@@ -990,6 +993,8 @@ async def country_screen(user):
         if econ.get("forecast"):
             lines.append(f"   <i>После 2026 — РП-прогноз по вердиктам, событиям и решениям "
                          f"(база {econ.get('base_year')}).</i>")
+        if econ.get("historical"):
+            lines.append("   <i>1917–1959 — историческая опорная оценка; с 1960 — World Bank.</i>")
         try:
             import resources
             top_res = sorted(resources.shares_of(iso).items(), key=lambda kv: -kv[1])[:4]
@@ -998,6 +1003,20 @@ async def country_screen(user):
                     f"{world.ASSETS.get(a, (a,))[0]} {s * 100:.1f}%" for a, s in top_res)))
         except Exception:
             pass
+    nuclear_ready = False
+    try:
+        import nuclear
+        nst = await db.arun(nuclear.refresh, iso)
+        if (nst.get("project") or {}).get("status") == "done":
+            nuclear_ready = True
+            bombs = sum(int(v or 0) for v in (nst.get("arsenal") or {}).get("bombs", {}).values())
+            tested = "✅" if nst.get("tested") else "❌"
+            lines += ["", f"☢️ <b>Ядерная сила:</b> программа завершена · боезаряды: {bombs} · "
+                          f"испытание: {tested}"]
+        elif (nst.get("project") or {}).get("status") == "active":
+            lines += ["", f"🧪 <b>Манхэттен:</b> {esc(nuclear.project_text(iso, nst))}"]
+    except Exception:
+        log.exception("Не удалось получить ядерный статус для карточки")
     if wars or allies or my_vassals or owned:
         lines += ["", "🌍 <b>МЕЖДУНАРОДНОЕ ПОЛОЖЕНИЕ</b>"]
         if wars:
@@ -1011,8 +1030,18 @@ async def country_screen(user):
     if acts:
         lines += ["", "📜 <b>Последние решения:</b>"] + [f"▪️ {esc(shorten(a['summary'] or '', 100))}" for a in acts]
     lines += ["", "<i>Экономика, бюджет и госдолг: <code>/economy</code>. Усилить охрану: <code>/action</code>. "
-                  "Прокачать разведку: <code>/intel 300к</code>.</i>"]
-    return "\n".join(lines), kb([B("🔄 Обновить", callback_data="ui:mc")], HOME)
+                  "Прокачать разведку: <code>/intel 300к</code>.</i>",
+              "<i>🧪 Экспериментальные проекты — кнопка внизу: «Манхэттен», сухопутный крейсер, "
+              "атомные подводные лодки, авианосец и другие проекты.</i>"]
+    nav = [B("🔄 Обновить", callback_data="ui:mc")]
+    nav.insert(0, B("🧪 Экспериментальные проекты", callback_data="exp:home"))
+    try:
+        import nuclear
+        if nuclear_ready:
+            nav.insert(0, B("☢️ Ядерная сила", callback_data="nuc:force"))
+    except Exception:
+        log.exception("Не удалось добавить ядерные кнопки в карточку страны")
+    return "\n".join(lines), kb(nav, HOME)
 
 
 async def rollback_target_view(kind: str, rid: int):

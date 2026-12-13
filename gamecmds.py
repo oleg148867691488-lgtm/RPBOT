@@ -196,15 +196,16 @@ async def economy_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if sub in ("статус", "status") or len(args) < 2:
             await safe_reply(msg, economy.status_text())
             return
-        if not args[1].isdigit() or not 1900 <= int(args[1]) <= 2100:
-            await safe_reply(msg, "Используй: <code>/economy start 2000</code> (год от 1900 до 2100).")
+        if not args[1].isdigit() or not 1917 <= int(args[1]) <= 2100:
+            await safe_reply(msg, "Используй: <code>/economy start 1917</code> (год от 1917 до 2100).")
             return
         year = int(args[1])
         await db.arun(db.set_setting, "econ_start_year", str(year))
         economy.invalidate()
         await safe_reply(msg, f"🏛 Стартовая база РП-экономики: <b>{year}</b>.\n"
-                              "World Bank за этот год — старт, дальше ВВП/население/армия/бюджет/долг "
-                              "живут по событиям, решениям и войнам.\n\n" + economy.status_text())
+                              "Для 1917–1959 используется историческая база-оценка, с 1960 — World Bank; "
+                              "дальше ВВП/население/армия/бюджет/долг живут по событиям, решениям и войнам.\n\n"
+                              + economy.status_text())
         return
     text, markup = await ui.economy_screen(user)
     await safe_reply(msg, text, reply_markup=markup)
