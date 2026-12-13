@@ -43,6 +43,22 @@ def record_losses(by_country: dict):
     db.set_setting("war_losses", json.dumps(raw, ensure_ascii=False))
 
 
+def revert_losses(by_country: dict):
+    """Откатывает накопленные потери последнего вердикта (для отката войны)."""
+    raw = world._load("war_losses", {})
+    raw = raw if isinstance(raw, dict) else {}
+    for iso, l in (by_country or {}).items():
+        cur = raw.get(iso)
+        if not isinstance(cur, dict):
+            continue
+        for k in ("killed", "wounded", "captured"):
+            cur[k] = max(0, int(cur.get(k, 0)) - int((l or {}).get(k) or 0))
+        cur["turns"] = max(0, int(cur.get("turns", 0)) - 1)
+        if not any(int(cur.get(k, 0) or 0) for k in ("killed", "wounded", "captured")) and not int(cur.get("turns", 0)):
+            raw.pop(iso, None)
+    db.set_setting("war_losses", json.dumps(raw, ensure_ascii=False))
+
+
 def losses() -> dict:
     raw = world._load("war_losses", {})
     return raw if isinstance(raw, dict) else {}

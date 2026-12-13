@@ -471,7 +471,7 @@ def reset_players_and_wars():
     for key, empty in (("mycountry", "{}"), ("wars", "[]"), ("war_allies", "{}"), ("aiwar_state", "{}"), ("aiwar_req", "{}"),
                        ("alliances", "[]"), ("vassals", "{}"), ("annexed", "{}"), ("war_losses", "{}"),
                        ("society", "{}"), ("army_march", "{}"), ("nuclear", "{}"), ("experiments", "{}"),
-                       ("nuclear_strikes", "[]")):
+                       ("nuclear_strikes", "[]"), ("war_verdict_history", "{}")):
         db.set_setting(key, empty)
     db.execute("DELETE FROM war_moves")
     db.execute("DELETE FROM war_state")

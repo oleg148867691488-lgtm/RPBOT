@@ -957,6 +957,30 @@ def war_user_pending(war_id: int, user_id: int) -> int:
     return rows[0]["c"] if rows else 0
 
 
+def war_last_pending(war_id: int):
+    rows = execute("SELECT * FROM war_moves WHERE war_id = ? AND processed = 0 ORDER BY rp_key DESC, id DESC LIMIT 1", (war_id,))
+    return rows[0] if rows else None
+
+
+def war_delete_move(move_id: int):
+    """Удалить только необработанный ход (processed=0). Возвращает удалённую строку или None."""
+    rows = execute("SELECT * FROM war_moves WHERE id = ? AND processed = 0", (move_id,))
+    if not rows:
+        return None
+    execute("DELETE FROM war_moves WHERE id = ? AND processed = 0", (move_id,))
+    return rows[0]
+
+
+def war_mark_unprocessed(ids: list):
+    if ids:
+        execute(f"UPDATE war_moves SET processed = 0 WHERE id IN ({','.join('?' * len(ids))})", tuple(ids))
+
+
+def war_restore(war_id, front, forces, summary, turn, last_verdict, control="", fnum=""):
+    execute("UPDATE war_state SET front = ?, forces = ?, summary = ?, turn = ?, last_verdict = ?, control = ?, fnum = ? WHERE id = ?",
+            (front, forces, summary, turn, last_verdict, control, fnum, war_id))
+
+
 def war_mark_processed(ids: list):
     if ids:
         execute(f"UPDATE war_moves SET processed = 1 WHERE id IN ({','.join('?' * len(ids))})", tuple(ids))
