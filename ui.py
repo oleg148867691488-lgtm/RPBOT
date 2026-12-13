@@ -973,6 +973,10 @@ async def country_screen(user):
              f"⚔️ <b>Военные расходы (% ВВП):</b> {esc(pv('military_pct'))}",
              f"🪖 <b>Мобилизация:</b> {soc['mobilization'] * 100:.0f}%  ·  🧳 <b>Миграция:</b> {soc['migration'] * 100:.1f}%",
              *([f"📜 <b>Законы:</b> {esc('; '.join(soc['laws'][-3:]))}"] if soc.get("laws") else []),
+             *([f"⚖️ <b>Политики:</b> " + esc(", ".join(
+                 f"{society.POLICY_TITLES[k]} — {society._policy_level(k, v)[1]}"
+                 for k, v in (soc.get("policies") or {}).items() if society._policy_level(k, v)))]
+               if soc.get("policies") else []),
              "",
              f"🏳️ Базовая защита (задаёт ГМ): <b>{world.security(iso)}</b>/100  ·  общее усиление: <b>{st['sec']:+.0f}</b>",
              f"🌡 Напряжённость: <code>{bar(tens / 100)}</code> {tens:.0f}/100", ""]
@@ -1009,7 +1013,7 @@ async def country_screen(user):
         nst = await db.arun(nuclear.refresh, iso)
         if (nst.get("project") or {}).get("status") == "done":
             nuclear_ready = True
-            bombs = sum(int(v or 0) for v in (nst.get("arsenal") or {}).get("bombs", {}).values())
+            bombs = nuclear._warhead_count(nst)
             tested = "✅" if nst.get("tested") else "❌"
             lines += ["", f"☢️ <b>Ядерная сила:</b> программа завершена · боезаряды: {bombs} · "
                           f"испытание: {tested}"]
@@ -1032,9 +1036,12 @@ async def country_screen(user):
     lines += ["", "<i>Экономика, бюджет и госдолг: <code>/economy</code>. Усилить охрану: <code>/action</code>. "
                   "Прокачать разведку: <code>/intel 300к</code>.</i>",
               "<i>🧪 Экспериментальные проекты — кнопка внизу: «Манхэттен», сухопутный крейсер, "
-              "атомные подводные лодки, авианосец и другие проекты.</i>"]
+              "атомные подводные лодки, авианосец и другие проекты.</i>",
+              "<i>⚖️ Законы и мобилизация — кнопка внизу: вручную меняй призыв, экономику, "
+              "порядок и прессу.</i>"]
     nav = [B("🔄 Обновить", callback_data="ui:mc")]
     nav.insert(0, B("🧪 Экспериментальные проекты", callback_data="exp:home"))
+    nav.insert(0, B("⚖️ Законы и мобилизация", callback_data="soc:home"))
     try:
         import nuclear
         if nuclear_ready:

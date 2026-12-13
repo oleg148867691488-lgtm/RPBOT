@@ -11,6 +11,7 @@ WARS.PY — ИИ-куратор войн.
 
 import json
 import io
+import asyncio
 import logging
 import re
 import time
@@ -39,6 +40,132 @@ from worldbank import ISO_RU
 
 log = logging.getLogger(__name__)
 _busy: set = set()
+
+# --- карта войны: один рендер одновременно, кэш по состоянию войны и антиспам ---
+MAP_COOLDOWN = 35                 # секунд между запросами карты одним игроком
+MAP_CACHE_TTL = 10 * 60           # одинаковое состояние войны можно отдавать из кэша
+MAP_ESTIMATE = "≈10–25 секунд"
+_map_lock = asyncio.Lock()
+_map_cache: dict = {}             # wid -> (key, ts, png_bytes, caption)
+_map_last: dict = {}              # uid -> monotonic time
+_map_tasks: set = set()
+_map_busy = False
+
+
+def _map_key(w: dict) -> str:
+    """Ключ кэша: карта пересобирается только если изменилось состояние войны или удары."""
+    data = {k: w.get(k) for k in ("a", "b", "turn", "front", "forces", "fnum", "control", "summary")}
+    try:
+        strikes = world._load("nuclear_strikes", [])
+        relevant = [s for s in strikes if isinstance(s, dict) and
+                    (s.get("target") in (w.get("a"), w.get("b")) or
+                     s.get("actor") in (w.get("a"), w.get("b")))]
+        data["_strikes"] = [(s.get("when"), s.get("lon"), s.get("lat"), s.get("mt"))
+                            for s in relevant[-8:]]
+    except Exception:
+        pass
+    try:
+        return json.dumps(data, ensure_ascii=False, sort_keys=True)
+    except Exception:
+        return str(data)
+
+
+def _map_cache_put(wid: int, key: str, data: bytes, caption: str):
+    _map_cache[wid] = (key, time.time(), data, caption)
+    while len(_map_cache) > 8:
+        _map_cache.pop(next(iter(_map_cache)))
+
+
+def _map_back(wid: int):
+    return _kb([B("⚔️ К войне", callback_data=f"war:s:{wid}"),
+                B("⬅️ К войнам", callback_data="war:l")])
+
+
+async def _send_map_photo(message, data: bytes, caption: str, wid: int):
+    await message.reply_photo(
+        photo=InputFile(io.BytesIO(data), filename=f"war_{wid}.png"),
+        caption=caption, parse_mode="HTML", reply_markup=_map_back(wid))
+
+
+async def _render_war_map(q, context, wid: int, w: dict, key: str):
+    """Тяжёлый warmap.build — только в отдельном потоке и только один за раз."""
+    global _map_busy
+    task = asyncio.current_task()
+    try:
+        async with _map_lock:
+            data, caption = await asyncio.to_thread(warmap.build, w)
+        if not data:
+            await edit_html(q, "🗺 " + caption, _map_back(wid))
+            return
+        _map_cache_put(wid, key, data, caption)
+        await _send_map_photo(q.message, data, caption, wid)
+        try:
+            await edit_html(q, "✅ <b>Карта готова — фото ниже.</b>", _map_back(wid))
+        except Exception:
+            pass
+    except Exception:
+        log.exception("Не удалось сгенерировать/отправить карту войны")
+        try:
+            await edit_html(q, "❌ Не удалось сгенерировать карту. Попробуй ещё раз.",
+                            _map_back(wid))
+        except Exception:
+            pass
+    finally:
+        _map_busy = False
+        _map_tasks.discard(task)
+
+
+async def _send_war_map(q, context, wid: int):
+    global _map_busy
+    w = await db.arun(db.war_get, wid)
+    if not w:
+        await edit_html(q, "❌ Война не найдена.", _kb([B("⬅️ К войнам", callback_data="war:l")]))
+        return
+
+    uid = q.from_user.id
+    now = time.monotonic()
+    last = _map_last.get(uid, 0)
+    if now - last < MAP_COOLDOWN:
+        left = int(MAP_COOLDOWN - (now - last)) + 1
+        await edit_html(q, f"⏳ <b>Карта уже запрашивалась.</b>\n"
+                           f"Подожди ещё <b>{left} сек.</b> — это защита от спама и перегрузки Render.",
+                        _map_back(wid))
+        return
+    _map_last[uid] = now
+    # не даём словарю расти бесконечно
+    if len(_map_last) > 400:
+        for old_uid in sorted(_map_last, key=_map_last.get)[:100]:
+            _map_last.pop(old_uid, None)
+
+    key = _map_key(w)
+    cached = _map_cache.get(wid)
+    if cached and cached[0] == key and time.time() - cached[1] < MAP_CACHE_TTL:
+        try:
+            await _send_map_photo(q.message, cached[2], cached[3], wid)
+            await edit_html(q, "✅ <b>Карта готова — фото ниже.</b>", _map_back(wid))
+            return
+        except Exception:
+            log.exception("Не удалось отправить кэш карты войны")
+
+    if _map_lock.locked() or _map_busy:
+        await edit_html(q, "⏳ <b>Сейчас уже генерируется другая карта.</b>\n"
+                           "Подожди немного и нажми «Карта войны» ещё раз — "
+                           "второй рендер одновременно не запускается.", _map_back(wid))
+        return
+
+    _map_busy = True
+    try:
+        await edit_html(q, f"🗺 <b>Фотка генерируется…</b>\n"
+                           f"Ориентировочно: <b>{MAP_ESTIMATE}</b>.\n"
+                           "Не жми кнопку повторно: как только карта будет готова, пришлю фото.",
+                        _map_back(wid))
+    except Exception:
+        _map_busy = False
+        log.exception("Не удалось показать статус генерации карты")
+        return
+    task = asyncio.create_task(_render_war_map(q, context, wid, w, key))
+    _map_tasks.add(task)
+
 ARMY_RE = re.compile(r"армия|войск|танк|флот|авиац|оборон|мобилиз|снабжен|дивизи|ракет|вооружен|ПВО|гарнизон", re.I)
 
 SYSTEM_WAR = (
@@ -822,26 +949,6 @@ async def run_verdict(bot, user, wid: int):
 # =====================================================================
 # КНОПКИ
 # =====================================================================
-
-async def _send_war_map(q, context, wid: int):
-    w = await db.arun(db.war_get, wid)
-    if not w:
-        await edit_html(q, "❌ Война не найдена.", _kb([B("⬅️ К войнам", callback_data="war:l")]))
-        return
-    data, caption = warmap.build(w)
-    if not data:
-        await edit_html(q, "🗺 " + caption, _kb([B("⬅️ К войне", callback_data=f"war:s:{wid}")]))
-        return
-    try:
-        await q.message.reply_photo(
-            photo=InputFile(io.BytesIO(data), filename=f"war_{wid}.png"),
-            caption=caption, parse_mode="HTML",
-            reply_markup=_kb([B("⚔️ К войне", callback_data=f"war:s:{wid}"), B("⬅️ К войнам", callback_data="war:l")]))
-    except Exception:
-        log.exception("Не удалось отправить карту войны")
-        await edit_html(q, "❌ Не удалось отправить карту. Попробуй ещё раз.",
-                        _kb([B("⬅️ К войне", callback_data=f"war:s:{wid}")]))
-
 
 async def war_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query

@@ -10,6 +10,7 @@ import re
 
 import database as db
 import economy
+import geo
 import world
 from textutils import esc, shorten
 from worldbank import ISO_RU
@@ -159,6 +160,8 @@ async def analyze(iso: str, text: str):
                           "Такие новости учитываются в обществе и экономике.")
         return None, "Не понял тип проекта. Напиши, например: «космическая программа», «ядерная программа», «авиалайнер», «завод»."
     label, base_cost, base_years, _rx, _known = DOMAINS[domain]
+    if domain == "shipbuilding" and not geo.is_coastal(iso):
+        return None, "У страны нет выхода к морю — подводные лодки и авианосцы ей недоступны."
     base_exp = _base_exp(iso, domain)
     stored = _stored_exp(iso, domain)
     facts = await db.arun(_facts_exp, iso, domain)

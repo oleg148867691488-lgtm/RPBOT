@@ -14,6 +14,7 @@ from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as M
 
 import database as db
 import economy
+import geo
 import statebudget
 import world
 from textutils import esc
@@ -27,54 +28,62 @@ KEY = "experiments"
 # key: (эмодзи, название, цена $, реальные часы, эффект, описание)
 PROJECTS = {
     "land_cruiser": (
-        "🛡", "Тяжёлый сухопутный крейсер", 180_000_000, 6.0,
+        "🛡", "Тяжёлый сухопутный крейсер", 240_000_000, 6.0,
         {"sec": 8, "tension": 2},
-        "Многосекционная бронированная платформа поддержки пехоты: тяжёлое вооружение, "
-        "запас хода и ремонтная база в одном корпусе. Дорогая, заметная, но очень живучая.",
+        "Тяжёлая бронированная платформа для прорыва: дорогая, заметная, но очень живучая.",
     ),
     "nuclear_sub": (
-        "🌊", "Атомная подводная лодка", 420_000_000, 12.0,
+        "🌊", "Атомная подводная лодка", 620_000_000, 12.0,
         {"sec": 7, "tension": 3},
-        "Подводный корабль с ядерной энергетической установкой и долгим автономным "
-        "патрулированием. Даёт флоту скрытность и стратегическое присутствие.",
+        "Подводный корабль с ядерной установкой для долгого скрытного патрулирования.",
     ),
     "supercarrier": (
-        "🛳", "Авианосец", 620_000_000, 18.0,
+        "🛳", "Авианосец", 1_200_000_000, 18.0,
         {"sec": 9, "tension": 4},
-        "Плавающая авиабаза с палубной авиацией и группой сопровождения. Сильный "
-        "инструмент проекции силы, но требует огромного бюджета и экипажа.",
+        "Плавающая авиабаза для проекции силы; нужны верфи, экипаж и сопровождение.",
     ),
     "railgun": (
-        "⚡", "Рельсотрон", 220_000_000, 8.0,
+        "⚡", "Рельсотрон", 180_000_000, 8.0,
         {"sec": 6, "tension": 2},
-        "Электромагнитная пушка для сверхдальних ударов. Сложная энергетика и "
-        "расходные рельсы, зато практически невозможно перехватить обычной ПВО.",
+        "Электромагнитная пушка для дальних ударов; сложная энергетика и перехват.",
     ),
     "hypersonic": (
-        "🚀", "Гиперзвуковой комплекс", 300_000_000, 8.0,
+        "🚀", "Гиперзвуковой комплекс", 450_000_000, 8.0,
         {"sec": 8, "tension": 4},
-        "Ракетный комплекс с гиперзвуковым планирующим блоком. Быстрый и трудный "
-        "для перехвата, но резко повышает напряжённость с соседями.",
+        "Гиперзвуковой комплекс: быстрый и трудноперехватываемый, но эскалационный.",
     ),
     "exosuit": (
-        "🦾", "Экзоскелет пехоты", 120_000_000, 5.0,
+        "🦾", "Экзоскелет пехоты", 90_000_000, 5.0,
         {"sec": 4, "stability": 1},
-        "Серийный лёгкий экзоскелет для штурмовых и инженерных частей. Уменьшает "
-        "нагрузку на солдата и повышает мобильность пехоты.",
+        "Лёгкий экзоскелет для штурмовых и инженерных частей.",
     ),
     "quantum": (
-        "🧠", "Квантовый комплекс", 350_000_000, 10.0,
+        "🧠", "Квантовый комплекс", 300_000_000, 10.0,
         {"stability": 3, "sec": 2},
-        "Квантовые вычисления и защищённая связь для государственных и научных "
-        "программ. Даёт промышленный и разведывательный задел на будущее.",
+        "Квантовые вычисления и защищённая связь для государства и науки.",
     ),
     "high_speed_rail": (
-        "🚄", "Высокоскоростная магистраль", 500_000_000, 16.0,
+        "🚄", "Высокоскоростная магистраль", 700_000_000, 16.0,
         {"stability": 4, "tension": -1},
-        "Скоростная железнодорожная линия между экономическими центрами. Долго "
-        "строится, но связывает страну и снижает внутреннее напряжение.",
+        "Скоростная магистраль между экономическими центрами; долго, но полезно.",
     ),
 }
+
+# Требования к стране. Даже с полной казной Ватикан не построит атомную подлодку.
+REQUIREMENTS = {
+    "land_cruiser": {"pop": 2_000_000, "army": 15_000, "gdp": 30_000_000_000},
+    "nuclear_sub": {"coast": True, "pop": 5_000_000, "army": 20_000, "gdp": 100_000_000_000},
+    "supercarrier": {"coast": True, "pop": 20_000_000, "army": 50_000, "gdp": 300_000_000_000},
+    "railgun": {"pop": 10_000_000, "army": 30_000, "gdp": 80_000_000_000},
+    "hypersonic": {"pop": 10_000_000, "army": 30_000, "gdp": 100_000_000_000},
+    "exosuit": {"pop": 5_000_000, "army": 20_000, "gdp": 50_000_000_000},
+    "quantum": {"pop": 5_000_000, "army": 5_000, "gdp": 50_000_000_000},
+    "high_speed_rail": {"pop": 10_000_000, "gdp": 100_000_000_000},
+}
+
+MICRO = {"VAT", "SMR", "MCO", "LIE", "AND", "MHL", "FSM", "NRU", "PLW", "TUV",
+         "KIR", "STP", "SYC", "COM", "MDV"}
+
 
 EFFECT_LABELS = {"sec": "защита", "stability": "стабильность", "tension": "напряжённость"}
 
@@ -109,6 +118,71 @@ def _effect_text(effect: dict) -> str:
         if val:
             parts.append(f"{val:+d} {label}")
     return ", ".join(parts) or "без прямых эффектов"
+
+
+def _num(value):
+    try:
+        value = float(value)
+        return value if value > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _cached_stats(iso: str) -> dict:
+    d = economy.cached_country(iso) or {}
+    try:
+        from ranking import profile_values
+        prof = profile_values().get(iso) or {}
+    except Exception:
+        prof = {}
+    return {"gdp": _num(d.get("gdp")) or _num(prof.get("gdp")),
+            "pop": _num(d.get("pop")) or _num(prof.get("pop")),
+            "army": _num(d.get("army")) or _num(prof.get("army"))}
+
+
+async def country_stats(iso: str) -> dict:
+    """Население/армия/ВВП для проверки требований проекта."""
+    stats = _cached_stats(iso)
+    if any(v is None for v in stats.values()):
+        try:
+            snap = await economy.snapshot(economy.current_year())
+            d = (snap.get("countries") or {}).get(iso) or {}
+            for key in ("gdp", "pop", "army"):
+                if stats.get(key) is None:
+                    stats[key] = _num(d.get(key))
+        except Exception:
+            log.exception("Не удалось получить данные страны для требований проекта")
+    return stats
+
+
+def missing_requirements(iso: str, key: str, stats: dict) -> list:
+    """Список причин, почему страна не может строить проект."""
+    req = REQUIREMENTS.get(key) or {}
+    reasons = []
+    if req.get("coast") and not geo.is_coastal(iso):
+        reasons.append("нужен выход к морю")
+    if iso in MICRO:
+        reasons.append("слишком малая страна для такого проекта")
+    for stat, need in req.items():
+        if stat == "coast":
+            continue
+        actual = (stats or {}).get(stat)
+        if actual is not None and actual < need:
+            if stat == "gdp":
+                reasons.append(f"нужен ВВП ≥ {statebudget.usd(need)}")
+            elif stat == "pop":
+                reasons.append(f"нужно население ≥ {int(need):,}".replace(",", " "))
+            else:
+                reasons.append(f"нужна армия ≥ {int(need):,}".replace(",", " "))
+    return reasons
+
+
+def requirements_line(iso: str, key: str, stats: dict) -> str:
+    reasons = missing_requirements(iso, key, stats)
+    if reasons:
+        return "🚫 <b>Недоступно:</b> " + "; ".join(reasons)
+    return "✅ <b>Требования выполнены.</b>"
+
 
 
 def _apply_effect(iso: str, effect: dict):
@@ -161,6 +235,13 @@ async def start(iso: str, key: str):
         return False, "Неизвестный проект."
     if key in (st.get("projects") or {}):
         return False, "Этот проект уже есть или уже строится."
+    hard = missing_requirements(iso, key, {})
+    if hard:
+        return False, "Проект недоступен: " + "; ".join(hard) + "."
+    stats = await country_stats(iso)
+    reasons = missing_requirements(iso, key, stats)
+    if reasons:
+        return False, "Проект недоступен: " + "; ".join(reasons) + "."
     emoji, name, cost, hours, _effect, _desc = PROJECTS[key]
     ok, _iso, _tr, err = await statebudget.pay_iso(iso, cost)
     if not ok:
@@ -187,6 +268,7 @@ def _status_line(key: str, p: dict) -> str:
 async def home_view(iso: str):
     st = await db.arun(refresh, iso)
     projects = st.get("projects") or {}
+    stats = {} if all(missing_requirements(iso, k, {}) for k in PROJECTS) else await country_stats(iso)
     active = sum(1 for p in projects.values() if p.get("status") == "active")
     done = sum(1 for p in projects.values() if p.get("status") == "done")
     lines = ["🧪 <b>ЭКСПЕРИМЕНТАЛЬНЫЕ ПРОЕКТЫ</b>", f"Страна: <b>{esc(_name(iso))}</b>",
@@ -198,11 +280,12 @@ async def home_view(iso: str):
                 lines.append("  " + _status_line(key, p))
         lines.append("")
     lines += ["<b>Доступные проекты:</b>",
-              "Выбери проект кнопкой: внутри будут цена, срок и эффект.", ""]
+              "🔒 — не хватает возможностей страны. Выбери проект кнопкой.", ""]
     rows = []
     for key, (emoji, name, cost, hours, _effect, _desc) in PROJECTS.items():
         p = projects.get(key) or {}
-        mark = "✅ " if p.get("status") == "done" else "⏳ " if p.get("status") == "active" else ""
+        missing = missing_requirements(iso, key, stats)
+        mark = "✅ " if p.get("status") == "done" else "⏳ " if p.get("status") == "active" else ("🔒 " if missing else "")
         rows.append([B(f"{mark}{emoji} {name} · {statebudget.usd(cost)} · {hours:.0f}ч",
                        callback_data=f"exp:view:{key}")])
     rows.append([B("☢️ Манхэттен / Ядерная сила", callback_data="nuc:exp")])
@@ -214,16 +297,21 @@ async def detail_view(iso: str, key: str):
     st = await db.arun(refresh, iso)
     if key not in PROJECTS:
         return "❌ Неизвестный проект.", M([[B("⬅️ Назад", callback_data="exp:home")]])
+    stats = {} if missing_requirements(iso, key, {}) else await country_stats(iso)
     emoji, name, cost, hours, effect, desc = PROJECTS[key]
     p = (st.get("projects") or {}).get(key) or {}
     lines = [f"{emoji} <b>{esc(name)}</b>", "", esc(desc), "",
              f"💰 Стоимость: <b>{statebudget.usd(cost)}</b>",
              f"⏳ Срок: <b>{hours:.0f} ч</b>",
-             f"📈 Эффект: <b>{esc(_effect_text(effect))}</b>", ""]
+             f"📈 Эффект: <b>{esc(_effect_text(effect))}</b>",
+             requirements_line(iso, key, stats), ""]
     rows = []
-    if not p:
+    reasons = missing_requirements(iso, key, stats)
+    if not p and not reasons:
         lines.append("Статус: ещё не начат.")
         rows.append([B("🚀 Начать проект", callback_data=f"exp:start:{key}")])
+    elif not p:
+        lines.append("Статус: 🔒 страна пока не соответствует требованиям.")
     elif p.get("status") == "active":
         left = max(1, int((float(p.get("finish") or 0) - time.time()) / 60))
         lines.append(f"Статус: ⏳ в работе, осталось ~{left} мин.")

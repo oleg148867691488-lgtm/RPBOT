@@ -74,6 +74,20 @@ for _a, _lst in _BORDERS.items():
 # анклавы: страна → окружающая её страна (до них доберётся по земле только она)
 ENCLAVES = {"VAT": "ITA", "SMR": "ITA", "LSO": "ZAF"}
 
+# государства без выхода к морю: им нельзя строить океанские подлодки/авианосцы,
+# даже если в казне достаточно денег.
+LANDLOCKED = frozenset({
+    "AFG", "AND", "ARM", "AUT", "AZE", "BDI", "BFA", "BOL", "BWA", "CAF",
+    "CHE", "CZE", "ETH", "HUN", "KAZ", "KGZ", "LAO", "LSO", "LUX", "MDA", "MKD",
+    "MLI", "MNG", "MWI", "NER", "NPL", "PRY", "RWA", "SMR", "SRB", "SSD", "SVK",
+    "SWZ", "TCD", "TJK", "TKM", "UGA", "UZB", "VAT", "ZMB", "ZWE",
+})
+
+
+def is_coastal(iso: str) -> bool:
+    """Есть ли у страны выход к морю (для флота/подлодок/авианосцев)."""
+    return bool(iso) and iso not in LANDLOCKED
+
 _WEIGHT = {"border": 1.0, "region": 0.35, "near": 0.06, "far": 0.003, "unknown": 0.1}     # как охотно выбирают такую цель
 _PROJ = {"border": 1.0, "region": 0.8, "near": 0.55, "far": 0.3, "unknown": 0.6}          # какая доля силы достаёт до цели
 _HOW = {"border": "сухопутная граница", "region": "один регион: через соседей и по морю", "near": "соседние регионы: нужен флот и авиация",

@@ -1,9 +1,10 @@
 """
 WARMAP.PY — реалистичная карта театра войны.
 
-Использует локальный Natural Earth GeoJSON (world_countries.geojson), поэтому карта
-рисуется без интернета: настоящие контуры стран, моря, рельефная подложка,
-столицы, линия фронта, стрелки наступления и понятная легенда. Pillow обязателен.
+Использует локальные Natural Earth GeoJSON: world_countries.geojson, world_admin1.geojson
+и world_places.geojson. Без интернета рисует контуры стран, настоящие границы областей,
+столицы, малые города/посёлки, линию фронта, стрелки, ядерные эпицентры и шлейфы осадков,
+понятную легенду. Pillow обязателен.
 """
 import io
 import json
@@ -38,8 +39,77 @@ MUTED = (167, 191, 207)
 DARK = (7, 14, 25)
 CAP = (255, 224, 129)
 
+# русские подписи для частых городов Natural Earth (сам слой хранит латиницу)
+CITY_RU = {
+    "Kyiv": "Киев", "Kiev": "Киев", "Kharkiv": "Харьков", "Dnipro": "Днепр", "Donetsk": "Донецк",
+    "Luhansk": "Луганск", "Mariupol": "Мариуполь", "Zaporizhzhya": "Запорожье",
+    "Kherson": "Херсон", "Mykolayiv": "Николаев", "Odessa": "Одесса", "Lviv": "Львов",
+    "Chernihiv": "Чернигов", "Sumy": "Сумы", "Poltava": "Полтава", "Kryvyy Rih": "Кривой Рог",
+    "Kramatorsk": "Краматорск", "Lysychansk": "Лисичанск", "Kupyansk": "Купянск",
+    "Izmayil": "Измаил", "Melitopol": "Мелитополь", "Berdyansk": "Бердянск",
+    "Horlivka": "Горловка", "Makiyivka": "Макеевка", "Brovary": "Бровары",
+    "Bila Tserkva": "Белая Церковь", "Uman": "Умань", "Konotop": "Конотоп",
+    "Nizhyn": "Нежин", "Shostka": "Шостка", "Nikopol": "Никополь",
+    "Kremenchuk": "Кременчуг", "Cherkasy": "Черкассы", "Vinnytsya": "Винница",
+    "Zhytomyr": "Житомир", "Rivne": "Ровно", "Lutsk": "Луцк", "Ternopil": "Тернополь",
+    "Ivano-Frankivsk": "Ивано-Франковск", "Chernivtsi": "Черновцы", "Uzhgorod": "Ужгород",
+    "Khmelnytskyy": "Хмельницкий", "Khmelnytskyi": "Хмельницкий",
+    "Drohobych": "Дрогобыч", "Kamyanets-Podilskyy": "Каменец-Подольский",
+    "Belgorod": "Белгород", "Kursk": "Курск", "Bryansk": "Брянск", "Orel": "Орёл",
+    "Voronezh": "Воронеж", "Rostov": "Ростов-на-Дону", "Lipetsk": "Липецк",
+    "Stary Oskol": "Старый Оскол", "Starsy Oskol": "Старый Оскол", "Staryy Oskol": "Старый Оскол", "Shakhty": "Шахты",
+    "Novoshakhtinsk": "Новошахтинск", "Kamensk-Shakhtinsky": "Каменск-Шахтинский",
+    "Millerovo": "Миллерово", "Kantemirovka": "Кантемировка", "Rossosh": "Россошь",
+    "Boguchar": "Богучар", "Taganrog": "Таганрог", "Azov": "Азов", "Bataysk": "Батайск",
+    "Krasnyy Luch": "Красный Луч", "Sverdlovsk": "Свердловск", "Rovenky": "Ровеньки",
+    "Antratsyt": "Антрацит", "Alchevsk": "Алчевск", "Stakhanov": "Стаханов",
+    "Sievierodonetsk": "Северодонецк", "Sloviansk": "Славянск", "Druzhkivka": "Дружковка",
+    "Kostiantynivka": "Константиновка", "Pokrovsk": "Покровск", "Myrnohrad": "Мирноград",
+    "Avdiyivka": "Авдеевка", "Vuhledar": "Угледар", "Orikhiv": "Орехов", "Tokmak": "Токмак",
+    "Polohy": "Пологи", "Hulyaypole": "Гуляйполе", "Enerhodar": "Энергодар",
+    "Nova Kakhovka": "Новая Каховка", "Henichesk": "Геническ", "Bakhmut": "Бахмут",
+    "Soledar": "Соледар", "Marinka": "Марьинка", "Kurakhove": "Курахово",
+    "Velyka Novosilka": "Великая Новосёлка", "Balakliya": "Балаклея", "Chuhuyiv": "Чугуев",
+    "Vovchansk": "Волчанск", "Svatove": "Сватово", "Kreminna": "Кременная",
+    "Rubizhne": "Рубежное", "Valuyky": "Валуйки",
+
+    "Pskov": "Псков", "Kaluga": "Калуга", "Tula": "Тула", "Ryazan": "Рязань",
+    "Penza": "Пенза", "Saratov": "Саратов", "Volgograd": "Волгоград",
+}
+
+# небольшие населённые пункты, важные на восточном фронте, но отсутствующие в базовом слое
+EXTRA_PLACES = {
+    "UKR": [
+        ("Бахмут", 38.00, 48.60, 72000), ("Соледар", 38.07, 48.68, 11000),
+        ("Авдеевка", 37.75, 48.14, 31000), ("Марьинка", 37.50, 47.95, 9000),
+        ("Курахово", 37.28, 47.98, 18000), ("Угледар", 37.49, 47.78, 14000),
+        ("Великая Новосёлка", 36.69, 47.58, 6000), ("Орехов", 35.79, 47.57, 14000),
+        ("Токмак", 35.71, 47.25, 30000), ("Пологи", 36.25, 47.48, 18000),
+        ("Гуляйполе", 36.26, 47.65, 13000), ("Энергодар", 34.65, 47.50, 52000),
+        ("Новая Каховка", 33.35, 46.75, 45000), ("Геническ", 34.80, 46.17, 19000),
+        ("Северодонецк", 38.49, 48.95, 100000), ("Рубежное", 38.38, 49.01, 56000),
+        ("Кременная", 38.22, 49.05, 18000), ("Сватово", 38.15, 49.40, 16000),
+        ("Изюм", 37.25, 49.21, 45000), ("Балаклея", 36.86, 49.46, 26000),
+        ("Чугуев", 36.68, 49.83, 31000), ("Волчанск", 37.50, 50.29, 17000),
+        ("Купянск", 37.60, 49.72, 78000), ("Славянск", 37.60, 48.85, 105000),
+        ("Краматорск", 37.53, 48.72, 184000), ("Константиновка", 37.72, 48.53, 70000),
+        ("Покровск", 37.18, 48.28, 60000),
+    ],
+    "RUS": [
+        ("Валуйки", 38.10, 50.20, 35000), ("Россошь", 39.57, 50.20, 62000),
+        ("Миллерово", 40.40, 48.92, 36000), ("Каменск-Шахтинский", 40.27, 48.32, 88000),
+        ("Новошахтинск", 39.93, 47.75, 105000), ("Шахты", 40.22, 47.71, 230000),
+        ("Таганрог", 38.94, 47.24, 250000), ("Азов", 39.42, 47.11, 82000),
+        ("Батайск", 39.75, 46.78, 120000), ("Кантемировка", 39.85, 49.70, 11000),
+    ],
+}
+
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _GEO_FILE = os.path.join(_HERE, "world_countries.geojson")
+_ADMIN1_FILE = os.path.join(_HERE, "world_admin1.geojson")
+_PLACES_FILE = os.path.join(_HERE, "world_places.geojson")
+
 
 # координаты столиц для читаемых маркеров; если страны нет — берём центр страны
 CAPITAL_COORDS = {
@@ -85,6 +155,11 @@ def _font(size: int, bold: bool = False):
 
 def _name(iso):
     return ISO_RU.get(iso, iso)
+
+
+def _place_name(name):
+    return CITY_RU.get(str(name or ""), str(name or ""))
+
 
 
 def _short(s, n):
@@ -170,6 +245,114 @@ def _geo():
 
 def _country(iso):
     return _geo().get(str(iso or "").upper())
+
+
+def _geom_rings(geom):
+    if not isinstance(geom, dict):
+        return []
+    kind = geom.get("type")
+    if kind == "Polygon":
+        src = geom.get("coordinates") or []
+    elif kind == "MultiPolygon":
+        src = [p[0] for p in (geom.get("coordinates") or []) if p and p[0]]
+    else:
+        return []
+    out = []
+    for ring in src:
+        pts = [(float(p[0]), float(p[1])) for p in ring if isinstance(p, (list, tuple)) and len(p) >= 2]
+        if len(pts) >= 3:
+            out.append(pts)
+    return out
+
+
+@lru_cache(maxsize=1)
+def _admin1():
+    """{ISO: [{name, rings, bbox, label}]} из Natural Earth admin-1."""
+    try:
+        with open(_ADMIN1_FILE, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except Exception:
+        log.info("Нет локального world_admin1.geojson — области будут по центрам городов")
+        return {}
+    out = {}
+    for feat in raw.get("features", []):
+        props = feat.get("properties") or {}
+        iso = str(props.get("adm0_a3") or props.get("ADM0_A3") or "").upper()
+        rings = _geom_rings(feat.get("geometry") or {})
+        if not iso or not rings:
+            continue
+        main = max(rings, key=_ring_area)
+        bb = _ring_bbox(main)
+        name = props.get("name_ru") or props.get("NAME_RU") or props.get("name") or props.get("NAME") or "область"
+        lon, lat = props.get("longitude"), props.get("latitude")
+        try:
+            label = (float(lon), float(lat)) if lon is not None and lat is not None else (
+                (bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2)
+        except (TypeError, ValueError):
+            label = ((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2)
+        out.setdefault(iso, []).append({"name": str(name), "rings": rings, "bbox": bb, "label": label})
+    log.info("Natural Earth admin-1: стран %d", len(out))
+    return out
+
+
+@lru_cache(maxsize=1)
+def _places():
+    """{ISO: [{name, lon, lat, pop, rank, adm1, kind}]} из Natural Earth populated places."""
+    try:
+        with open(_PLACES_FILE, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except Exception:
+        log.info("Нет локального world_places.geojson — только столицы")
+        return {}
+    out = {}
+    for feat in raw.get("features", []):
+        props = feat.get("properties") or {}
+        iso = str(props.get("adm0_a3") or props.get("ADM0_A3") or "").upper()
+        try:
+            lon, lat = float(props.get("longitude")), float(props.get("latitude"))
+        except (TypeError, ValueError):
+            continue
+        if not iso or not (-180 <= lon <= 180 and -85 <= lat <= 85):
+            continue
+        name = str(props.get("name_ru") or props.get("NAME_RU") or props.get("name") or props.get("NAME") or "").strip()
+        if not name:
+            continue
+        try:
+            pop = int(float(props.get("pop_max") or props.get("POP_MAX") or 0))
+        except (TypeError, ValueError):
+            pop = 0
+        out.setdefault(iso, []).append({
+            "name": name, "lon": lon, "lat": lat, "pop": pop,
+            "rank": int(props.get("rank_max") or props.get("RANK_MAX") or 0),
+            "adm1": str(props.get("adm1name") or props.get("ADM1NAME") or ""),
+            "kind": str(props.get("featurecla") or props.get("FEATURECLA") or ""),
+        })
+    for iso, rows in EXTRA_PLACES.items():
+        for name, lon, lat, pop in rows:
+            out.setdefault(iso, []).append({"name": name, "lon": lon, "lat": lat, "pop": pop,
+                                            "rank": 8, "adm1": "", "kind": "Small settlement"})
+    log.info("Natural Earth places: %d", sum(len(v) for v in out.values()))
+    return out
+
+
+def _region_centers(iso):
+    """Центры областей: реальные admin-1, иначе группировка городов по adm1name."""
+    rows = _admin1().get(iso) or []
+    if rows:
+        return [(r["label"][0], r["label"][1], r["name"]) for r in rows]
+    groups = {}
+    for p in _places().get(iso) or []:
+        key = p.get("adm1") or ""
+        if not key:
+            continue
+        groups.setdefault(key, []).append(p)
+    out = []
+    for key, ps in groups.items():
+        lon = sum(float(x["lon"]) for x in ps) / len(ps)
+        lat = sum(float(x["lat"]) for x in ps) / len(ps)
+        out.append((lon, lat, key))
+    return out
+
 
 
 def _capital(iso):
@@ -530,15 +713,21 @@ def _draw_land(base, proj, bounds, a, b, allies_a, allies_b, owned_a=None, owned
             pts = proj.ring(ring)
             if len(pts) >= 3:
                 d.polygon(pts, fill=fill)
-    # тёмная береговая линия и границы
+    # тёмная береговая линия и границы: у участников войны — чётче, у нейтралов — тоньше
     border = Image.new("RGBA", (Wm, Hm), (0, 0, 0, 0))
     bd = ImageDraw.Draw(border)
+    primary = set(owned_a) | set(owned_b) | set(allies_a) | set(allies_b)
     for rec in visible:
+        iso = rec["iso"]
+        is_primary = iso in primary
+        line_w = 4 if is_primary else 1
+        line_col = (8, 20, 28, 235) if is_primary else (63, 93, 98, 145)
         for ring in rec["rings"]:
             pts = proj.ring(ring)
             if len(pts) >= 2:
-                bd.line(pts + [pts[0]], fill=(7, 18, 25, 210), width=3, joint="curve")
-                bd.line(pts + [pts[0]], fill=(105, 132, 128, 155), width=1, joint="curve")
+                bd.line(pts + [pts[0]], fill=line_col, width=line_w, joint="curve")
+                if is_primary:
+                    bd.line(pts + [pts[0]], fill=(157, 181, 174, 165), width=1, joint="curve")
     # фактура рельефа, мягко приглушённая
     noise = Image.effect_noise((max(2, Wm // 5), max(2, Hm // 5)), 26).convert("RGB").resize((Wm, Hm))
     mask = land.getchannel("A")
@@ -590,6 +779,304 @@ def _country_mask(size, proj, rec):
     return mask
 
 
+def _clip_halfplane(poly, a, b, c):
+    """Оставить часть полигона, где a*x + b*y <= c (координаты lon/lat)."""
+    if len(poly) < 3:
+        return []
+    out = []
+    prev = poly[-1]
+    fprev = a * prev[0] + b * prev[1] - c
+    for cur in poly:
+        fcur = a * cur[0] + b * cur[1] - c
+        pin, cin = fprev <= 1e-9, fcur <= 1e-9
+        if cin != pin:
+            den = fprev - fcur
+            t = fprev / den if abs(den) > 1e-12 else 0.0
+            out.append((prev[0] + (cur[0] - prev[0]) * t, prev[1] + (cur[1] - prev[1]) * t))
+        if cin:
+            out.append(cur)
+        prev, fprev = cur, fcur
+    return out
+
+
+def _voronoi_cells(iso: str, rec: dict):
+    """Приблизительные области по центрам городов, если нет реального admin-1."""
+    centers = _region_centers(iso)
+    if not rec or len(centers) < 2:
+        return []
+    poly = rec.get("main") or []
+    cells = []
+    for i, (lon, lat, name) in enumerate(centers):
+        part = poly
+        for j, (olon, olat, _oname) in enumerate(centers):
+            if i == j:
+                continue
+            dx, dy = olon - lon, olat - lat
+            if abs(dx) + abs(dy) < 1e-9:
+                continue
+            mx, my = (lon + olon) / 2, (lat + olat) / 2
+            part = _clip_halfplane(part, dx, dy, dx * mx + dy * my)
+            if len(part) < 3:
+                break
+        if len(part) >= 3:
+            cells.append((name, part))
+    return cells
+
+
+def strike_site(iso, plant=None):
+    """Точка ядерного удара: выбранная АЭС или город/областной центр страны."""
+    name = ""
+    lon = lat = None
+    if isinstance(plant, dict):
+        name = str(plant.get("name") or "АЭС")
+        try:
+            lon, lat = float(plant.get("lon")), float(plant.get("lat"))
+        except (TypeError, ValueError):
+            lon = lat = None
+    if lon is None or lat is None:
+        rows = _places().get(iso) or []
+        # для удара берём заметный город, но не обязательно столицу: область важнее
+        choices = [p for p in rows if int(p.get("pop") or 0) >= 50_000]
+        if not choices:
+            choices = rows
+        if choices:
+            weights = [max(1, int(p.get("pop") or 0)) for p in choices]
+            place = random.choices(choices, weights=weights, k=1)[0]
+            name = str(place.get("name") or "")
+            name = CITY_RU.get(name, name)
+            lon, lat = float(place["lon"]), float(place["lat"])
+        else:
+            lon, lat, name, _exact = _capital(iso)
+    region = ""
+    if lon is not None and lat is not None:
+        region = _region_name(iso, lon, lat)
+    if not region:
+        try:
+            cap = _capital(iso)
+            region = str(cap[2] or "")
+        except Exception:
+            region = ""
+    return {"place": name or _name(iso), "region": region or "регион",
+            "lon": float(lon if lon is not None else 0.0), "lat": float(lat if lat is not None else 0.0)}
+
+
+def _region_name(iso, lon, lat):
+    rows = _admin1().get(iso) or []
+    best = None
+    for r in rows:
+        try:
+            rx, ry = r.get("label") or (0, 0)
+            d = (float(rx) - lon) ** 2 + (float(ry) - lat) ** 2
+        except (TypeError, ValueError):
+            continue
+        if best is None or d < best[0]:
+            best = (d, str(r.get("name") or ""))
+    if best and best[1]:
+        return best[1]
+    for p in _places().get(iso) or []:
+        try:
+            if abs(float(p["lon"]) - lon) < .35 and abs(float(p["lat"]) - lat) < .35:
+                return str(p.get("adm1") or "")
+        except (TypeError, ValueError, KeyError):
+            continue
+    return ""
+
+
+def _mt_text(value) -> str:
+    try:
+        return f"{float(value):g}"
+    except (TypeError, ValueError):
+        return "?"
+
+
+def _draw_strikes(img, proj, bounds, a, b):
+    """Рисует ядерные удары по текущему театру: вспышка, зона поражения и шлейф осадков."""
+    try:
+        data = world._load("nuclear_strikes", [])
+    except Exception:
+        data = []
+    if not isinstance(data, list):
+        return img, []
+    relevant = [s for s in data if isinstance(s, dict) and
+                (s.get("target") in (a, b) or s.get("actor") in (a, b))]
+    if not relevant:
+        return img, []
+    from PIL import Image, ImageDraw
+    overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(overlay, "RGBA")
+    kmpp = max(.05, _km_per_px(proj, bounds))
+    used = []
+    for s in relevant[-8:]:
+        try:
+            lon, lat = float(s.get("lon")), float(s.get("lat"))
+            if abs(lon) < .01 and abs(lat) < .01:
+                continue
+            x, y = proj.xy(lon, lat)
+        except (TypeError, ValueError):
+            continue
+        if not (MAP[0] - 80 < x < MAP[2] + 80 and MAP[1] - 80 < y < MAP[3] + 80):
+            continue
+        blast = max(2.0, float(s.get("blast_km") or 4.0))
+        fall = max(6.0, float(s.get("fallout_km") or 12.0))
+        br = max(4, min(120, int(blast / kmpp)))
+        fr = max(8, min(230, int(fall / kmpp)))
+        wind = math.radians(float(s.get("wind") or 0.0))
+        ux, uy = math.sin(wind), -math.cos(wind)
+        vx, vy = -uy, ux
+        length = fr * 2.5
+        width0, width1 = fr * .75, fr * .12
+        left, right = [], []
+        for i in range(13):
+            t = i / 12
+            cx, cy = x + ux * length * t, y + uy * length * t
+            w = width0 * (1 - t) + width1 * t
+            left.append((cx - vx * w, cy - vy * w))
+            right.append((cx + vx * w, cy + vy * w))
+        plume = left + list(reversed(right))
+        d.polygon(plume, fill=(225, 115, 40, 42), outline=(255, 171, 74, 90))
+        # зона поражения и эпицентр
+        d.ellipse([x - fr, y - fr, x + fr, y + fr], outline=(255, 150, 68, 70), width=2)
+        d.ellipse([x - br, y - br, x + br, y + br], fill=(255, 112, 50, 50),
+                  outline=(255, 208, 120, 185), width=max(2, br // 8))
+        d.line([(x - br * 1.4, y), (x + br * 1.4, y)], fill=(255, 231, 171, 210), width=2)
+        d.line([(x, y - br * 1.4), (x, y + br * 1.4)], fill=(255, 231, 171, 210), width=2)
+        d.ellipse([x - 5, y - 5, x + 5, y + 5], fill=(255, 250, 210, 255))
+        mtxt = _mt_text(s.get("mt"))
+        if s.get("kind") == "plant":
+            label = f"АЭС · {s.get('place') or 'реактор'}"
+        else:
+            label = f"ЯДЕРНЫЙ УДАР · {mtxt} Мт · {s.get('place') or 'город'}"
+        lx, ly = int(x + 14), int(y - 18)
+        if ly < MAP[1] + 28:
+            ly = int(y + 26)
+        if ly > MAP[3] - 46:
+            ly = int(y - 58)
+        if lx > MAP[2] - 250:
+            lx = int(x - 235)
+        lx = max(MAP[0] + 8, lx)
+        ly = max(MAP[1] + 20, min(MAP[3] - 30, ly))
+        _label(d, (lx, ly), label, _font(13, True), (255, 220, 140), used,
+               anchor="lm", bg=(52, 17, 12))
+        reg = str(s.get("region") or "").strip()
+        sub = f"осадки: {reg} · ~{s.get('fallout_km', '?')} км" if reg else f"осадки: ~{s.get('fallout_km', '?')} км"
+        sy = ly + 24
+        if sy > MAP[3] - 18:
+            sy = ly - 23
+        _label(d, (lx, sy), sub, _font(11), (255, 174, 114),
+               used, anchor="lm", bg=(38, 14, 12))
+    img = Image.alpha_composite(img, overlay)
+    return img, relevant
+
+
+def _draw_regions(img, proj, a, b):
+    """Тонкие границы областей для воюющих сторон. Не забивает карту."""
+    from PIL import Image, ImageDraw, ImageChops
+    if not a and not b:
+        return img, []
+    overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    od = ImageDraw.Draw(overlay)
+    labels = []
+    for iso in (a, b):
+        rec = _country(iso)
+        if not rec:
+            continue
+        rows = _admin1().get(iso) or []
+        if rows:
+            for row in rows:
+                for ring in row.get("rings") or []:
+                    pts = proj.ring(ring)
+                    if len(pts) >= 3:
+                        _dashed(od, pts + [pts[0]], (128, 166, 172, 105), width=1, dash=4, gap=6)
+                labels.append((row["label"][0], row["label"][1], row["name"]))
+        else:
+            for name, poly in _voronoi_cells(iso, rec):
+                pts = proj.ring(poly)
+                if len(pts) >= 3:
+                    _dashed(od, pts + [pts[0]], (128, 166, 172, 105), width=1, dash=4, gap=6)
+                if not any(x[2] == name for x in labels):
+                    lon = sum(p[0] for p in poly) / len(poly)
+                    lat = sum(p[1] for p in poly) / len(poly)
+                    labels.append((lon, lat, name))
+    clip = Image.new("L", img.size, 0)
+    ImageDraw.Draw(clip).rectangle(proj.rect, fill=255)
+    overlay.putalpha(ImageChops.multiply(overlay.getchannel("A"), clip))
+    return Image.alpha_composite(img, overlay), labels
+
+
+def _place_label(draw, x, y, text, font, color, used):
+    text = _short(text, 24)
+    try:
+        bb = draw.textbbox((0, 0), text, font=font)
+        tw, th = bb[2] - bb[0], bb[3] - bb[1]
+    except Exception:
+        tw, th = len(text) * 7, 13
+    box = (x + 7, y - th // 2 - 3, x + 13 + tw, y + th // 2 + 4)
+    for a, b, c, d in used:
+        if not (box[2] < a or box[0] > c or box[3] < b or box[1] > d):
+            return False
+    draw.rounded_rectangle(box, radius=3, fill=(5, 12, 20, 190))
+    _text(draw, (x + 10, y), text, font, color, anchor="lm", shadow=True)
+    used.append(box)
+    return True
+
+
+def _draw_places(draw, proj, bounds, used, a, b, center=None):
+    """Малые населённые пункты: точки + подписи без превращения карты в кашу."""
+    lon0, lat0, lon1, lat1 = bounds
+    if (lon1 - lon0) > 34 or (lat1 - lat0) > 24:
+        return
+    capital_names, capital_points = set(), []
+    for iso in (a, b):
+        try:
+            lon, lat, cap, _exact = _capital(iso)
+            capital_names.add(str(cap))
+            capital_names.add(_place_name(cap))
+            capital_points.append(proj.xy(lon, lat))
+        except Exception:
+            pass
+    capital_lc = {str(x).lower() for x in capital_names}
+    candidates = []
+    for iso in (a, b):
+        for p in _places().get(iso) or []:
+            if not (lon0 < p["lon"] < lon1 and lat0 < p["lat"] < lat1):
+                continue
+            if p["pop"] < 4000 and p.get("rank", 0) < 6:
+                continue
+            pname = _place_name(p["name"])
+            if pname in capital_names or str(p["name"]).lower() in capital_lc:
+                continue
+            x, y = proj.xy(p["lon"], p["lat"])
+            if not (MAP[0] + 8 < x < MAP[2] - 8 and MAP[1] + 8 < y < MAP[3] - 8):
+                continue
+            if any((x - cx) ** 2 + (y - cy) ** 2 < 22 ** 2 for cx, cy in capital_points):
+                continue
+            if center:
+                dist = ((x - center[0]) ** 2 + (y - center[1]) ** 2) ** .5
+            else:
+                dist = 0
+            candidates.append((dist, p, x, y))
+    # сначала крупные и близкие к фронту; подписи — не более 18
+    candidates.sort(key=lambda z: (z[1]["pop"] < 200000, z[0] - min(300, z[1]["pop"] / 1500), -z[1]["pop"]))
+    labelled = 0
+    shown_names = set()
+    for _dist, p, x, y in candidates:
+        major = p["pop"] >= 250000
+        r = 5 if major else 3
+        draw.ellipse([x - r - 1, y - r - 1, x + r + 1, y + r + 1], fill=(10, 20, 29, 230))
+        draw.ellipse([x - r, y - r, x + r, y + r], fill=(234, 224, 176) if major else (204, 218, 218))
+        if labelled >= 18:
+            continue
+        if not major and p["pop"] < 15000:
+            continue
+        pname = _place_name(p["name"])
+        if _place_label(draw, x, y, pname, _font(12, True) if major else _font(10),
+                        (255, 235, 178) if major else (207, 224, 228), used):
+            labelled += 1
+            shown_names.add(str(pname).strip().lower())
+            shown_names.add(str(p["name"]).strip().lower())
+    return shown_names
+
+
 def _draw_occupation(img, proj, enemy_rec, old_pts, new_pts, color, pockets=()):
     """Занятая полоса: цвет наступающего + чёрная диагональная штриховка, обрезанная по территории врага."""
     from PIL import Image, ImageDraw, ImageChops, ImageFilter
@@ -616,11 +1103,21 @@ def _draw_occupation(img, proj, enemy_rec, old_pts, new_pts, color, pockets=()):
         hd.line([(off, 0), (off + size[1], size[1])], fill=(5, 13, 20, 190), width=2)
     hatch.putalpha(ImageChops.multiply(hatch.getchannel("A"), zone.point(lambda v: int(v * .72))))
     img = Image.alpha_composite(img, hatch)
-    # тонкий тёмный контур у зоны
     edge = ImageChops.subtract(zone, zone.filter(ImageFilter.MinFilter(5)))
     outline = Image.new("RGBA", size, (10, 18, 24, 0))
     outline.putalpha(edge.point(lambda v: int(v * .9)))
     return Image.alpha_composite(img, outline)
+
+
+def _known_place_names(*isos):
+    names = set()
+    for iso in isos:
+        for p in _places().get(iso) or []:
+            raw = str(p.get("name") or "").strip()
+            if raw:
+                names.add(raw.lower())
+                names.add(_place_name(raw).strip().lower())
+    return names
 
 
 def _battle_marks(draw, pts, color_a=A_EDGE, color_b=B_EDGE):
@@ -686,18 +1183,18 @@ def _draw_grid(draw, proj, bounds):
     x0, y0, x1, y1 = proj.rect
     lon0, lat0, lon1, lat1 = bounds
     span = lon1 - lon0
-    step = 30 if span > 90 else 20 if span > 40 else 10 if span > 18 else 5
+    step = 30 if span > 90 else 20 if span > 40 else 10 if span > 18 else 5 if span > 8 else 2 if span > 3 else 1
     lon = math.ceil(lon0 / step) * step
     while lon < lon1:
         x, _ = proj.xy(lon, lat0)
-        draw.line([(x, y0), (x, y1)], fill=(*GRID, 65), width=1)
-        _text(draw, (x + 4, y1 - 5), f"{int(lon)}°", _font(13), (104, 140, 158), anchor="ls")
+        draw.line([(x, y0), (x, y1)], fill=(*GRID, 52), width=1)
+        _text(draw, (x + 4, y1 - 5), f"{int(lon)}°", _font(12), (104, 140, 158), anchor="ls")
         lon += step
     lat = math.ceil(lat0 / step) * step
     while lat < lat1:
         _, y = proj.xy(lon0, lat)
-        draw.line([(x0, y), (x1, y)], fill=(*GRID, 65), width=1)
-        _text(draw, (x0 + 5, y - 3), f"{int(lat)}°", _font(13), (104, 140, 158), anchor="ls")
+        draw.line([(x0, y), (x1, y)], fill=(*GRID, 52), width=1)
+        _text(draw, (x0 + 5, y - 3), f"{int(lat)}°", _font(12), (104, 140, 158), anchor="ls")
         lat += step
 
 
@@ -715,31 +1212,80 @@ def _wrap(text, n=80):
 
 
 def _theater_bounds(ra, rb, a, b):
-    """Для соседних стран показываем театр у их границы, а не всю Евразию."""
+    """Для соседних стран — крупный план участка границы, а не вся Евразия."""
     if ra and rb:
         rel = geo.relation(a, b) if a and b else "unknown"
         if rel in ("border", "region"):
-            pts = []
-            for iso in (a, b):
-                lon, lat, _cap, _exact = _capital(iso)
-                pts.append((lon, lat))
+            shared = _shared_border(ra, rb)
+            if shared:
+                lons = [p[0] for p in shared]
+                lats = [p[1] for p in shared]
+                lon0, lon1 = min(lons), max(lons)
+                lat0, lat1 = min(lats), max(lats)
+                cx, cy = (lon0 + lon1) / 2, (lat0 + lat1) / 2
+                # «чуть ближе»: граница занимает заметную часть кадра, но не весь континент
+                half_lon = max(3.2, min(4.8, (lon1 - lon0) * 0.65 + 2.3))
+                half_lat = max(2.4, min(2.8, (lat1 - lat0) * 0.70 + 2.1))
+                return cx - half_lon, cy - half_lat, cx + half_lon, cy + half_lat
             p1, p2, _d = _nearest(_boundary_points(ra), _boundary_points(rb))
             if p1 and p2:
-                pts += [p1, p2]
-            lons = [p[0] for p in pts]
-            lats = [p[1] for p in pts]
-            lon0, lon1 = min(lons), max(lons)
-            lat0, lat1 = min(lats), max(lats)
-            if lon1 - lon0 < 16:
-                c = (lon0 + lon1) / 2
-                lon0, lon1 = c - 8, c + 8
-            if lat1 - lat0 < 12:
-                c = (lat0 + lat1) / 2
-                lat0, lat1 = c - 6, c + 6
-            mx = max(4.0, (lon1 - lon0) * .20)
-            my = max(3.0, (lat1 - lat0) * .20)
-            return lon0 - mx, lat0 - my, lon1 + mx, lat1 + my
+                cx, cy = (p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2
+                return cx - 5.2, cy - 4.0, cx + 5.2, cy + 4.0
+    # далёкие страны: не показываем весь мир, а держим в кадре ось ТВД
+    if a and b:
+        ca = _capital(a)
+        cb = _capital(b)
+        cx, cy = (ca[0] + cb[0]) / 2, (ca[1] + cb[1]) / 2
+        half_lon = max(6.0, min(14.0, abs(ca[0] - cb[0]) * 0.35 + 4.0))
+        half_lat = max(4.0, min(9.0, abs(ca[1] - cb[1]) * 0.35 + 3.0))
+        return cx - half_lon, cy - half_lat, cx + half_lon, cy + half_lat
     return _bounds_for([ra or _fake_rec(a), rb or _fake_rec(b)])
+
+
+def _strike_points(a, b):
+    """Точки ядерных ударов, относящихся к этому театру."""
+    try:
+        data = world._load("nuclear_strikes", [])
+    except Exception:
+        return []
+    if not isinstance(data, list):
+        return []
+    out = []
+    for s in data[-12:]:
+        if not isinstance(s, dict):
+            continue
+        if s.get("target") not in (a, b) and s.get("actor") not in (a, b):
+            continue
+        try:
+            lon, lat = float(s.get("lon")), float(s.get("lat"))
+            if not (-180 <= lon <= 180 and -85 <= lat <= 85):
+                continue
+            if abs(lon) < .01 and abs(lat) < .01:
+                continue
+            out.append((lon, lat))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _expand_for_strikes(bounds, a, b):
+    """Если удар пришёлся вдали от фронта, не даём ему потеряться за кадром."""
+    pts = _strike_points(a, b)
+    if not pts:
+        return bounds
+    lon0, lat0, lon1, lat1 = bounds
+    for lon, lat in pts:
+        lon0, lon1 = min(lon0, lon - 1.8), max(lon1, lon + 1.8)
+        lat0, lat1 = min(lat0, lat - 1.5), max(lat1, lat + 1.5)
+    # не раздуваем карту до полумира, но позволяем увидеть весь театр удара
+    span_lon, span_lat = lon1 - lon0, lat1 - lat0
+    if span_lon > 42:
+        mid = (lon0 + lon1) / 2
+        lon0, lon1 = mid - 21, mid + 21
+    if span_lat > 28:
+        mid = (lat0 + lat1) / 2
+        lat0, lat1 = mid - 14, mid + 14
+    return lon0, lat0, lon1, lat1
 
 
 def build(w: dict):
@@ -758,6 +1304,7 @@ def build(w: dict):
     fa, fb = ra or _fake_rec(a), rb or _fake_rec(b)
     aspect = (MAP[2] - MAP[0]) / max(1, (MAP[3] - MAP[1]))
     bounds = _fit_bounds(_theater_bounds(ra, rb, a, b), aspect)
+    bounds = _fit_bounds(_expand_for_strikes(bounds, a, b), aspect)
     proj = _Proj(bounds, MAP)
 
     img = _gradient(W, H, OCEAN_TOP, OCEAN_BOTTOM).convert("RGBA")
@@ -770,6 +1317,7 @@ def build(w: dict):
     allies_a, allies_b = set(pair.get("a") or []), set(pair.get("b") or [])
     owned_a, owned_b = set(world.territories(a)), set(world.territories(b))
     img, visible = _draw_land(img, proj, bounds, a, b, allies_a, allies_b, owned_a, owned_b)
+    img, region_labels = _draw_regions(img, proj, a, b)
     d = ImageDraw.Draw(img, "RGBA")
 
     # названия морей — чтобы карта читалась как географическая
@@ -805,7 +1353,10 @@ def build(w: dict):
             elif shift_px < 0 and _country(a):
                 img = _draw_occupation(img, proj, _country(a), pts, zone_pts, B_FILL, pockets)
             d = ImageDraw.Draw(img, "RGBA")
+            known_places = _known_place_names(a, b)
             for j, nm in enumerate(names[:4]):
+                if str(nm).strip().lower() in known_places:
+                    continue
                 try:
                     px_, py_ = pockets[j]
                     _label(d, (int(px_), int(py_ - 18)), f"⚑ {nm}", _font(12, True),
@@ -834,6 +1385,12 @@ def build(w: dict):
         if km >= 1 and rec and center:
             lon, lat, _cap, _exact = _capital(rec["iso"])
             start = proj.xy(lon, lat)
+            # при крупном плане столица может быть за кадром — не рисуем стрелку через всю карту
+            if not (MAP[0] + 10 < start[0] < MAP[2] - 10 and MAP[1] + 10 < start[1] < MAP[3] - 10):
+                continue
+            # длинная стрелка от далёкой столицы превращает карту в непонятную схему
+            if ((start[0] - center[0]) ** 2 + (start[1] - center[1]) ** 2) ** .5 > 230:
+                continue
             end = (center[0] + (-16 if side == "B" else 16), center[1])
             _arrow(d, start, end, color, width=5, head=17)
             _pill(d, (int((start[0] + end[0]) / 2) - 22, int((start[1] + end[1]) / 2) - 28),
@@ -848,7 +1405,7 @@ def build(w: dict):
         x, y = proj.xy(lon, lat)
         if MAP[0] + 8 < x < MAP[2] - 8 and MAP[1] + 8 < y < MAP[3] - 8:
             _capital_marker(d, x, y, color, exact)
-            _label(d, (x, y - 31), f"★ {cap_name}", _font(18, True), WHITE, used)
+            _label(d, (x, y - 31), f"{cap_name}", _font(18, True), WHITE, used)
             rec = _country(iso)
             if rec:
                 lx, ly = proj.xy(*rec["label"])
@@ -862,6 +1419,7 @@ def build(w: dict):
             _text(d, (MAP[0] + 78, MAP[1] + 36), "B", _font(23, True), WHITE, anchor="mm")
 
     # подписи соседних стран; аннексированные территории помечаем флагом
+    neutral_shown = 0
     for rec in visible:
         iso = rec["iso"]
         if iso in (a, b):
@@ -873,20 +1431,52 @@ def build(w: dict):
             _label(d, (lx, ly), f"🏴 {_short(rec['name'], 20)}", _font(14, True), A_EDGE, used)
         elif iso in owned_b:
             _label(d, (lx, ly), f"🏴 {_short(rec['name'], 20)}", _font(14, True), B_EDGE, used)
-        else:
-            _label(d, (lx, ly), _short(rec["name"], 22), _font(14), (151, 175, 183), used)
+        elif neutral_shown < 7:
+            neutral_shown += 1
+            _label(d, (lx, ly), _short(rec["name"], 22), _font(13), (151, 175, 183), used)
+
+    # небольшие города и посёлки вокруг фронта (сначала они, затем — свободные места для областей)
+    shown_places = _draw_places(d, proj, bounds, used, a, b, center) or set()
+    for iso in (a, b):
+        try:
+            _lon, _lat, cap, _exact = _capital(iso)
+            shown_places.add(str(cap).strip().lower())
+            shown_places.add(_place_name(cap).lower())
+        except Exception:
+            pass
+
+    # названия областей (по admin-1 или по центрам городов) — мелко и только в кадре
+    region_shown = 0
+    for lon, lat, name in region_labels:
+        lname = str(name).strip().lower()
+        if lname in shown_places or lname in ("киев", "kiev", "kyiv"):
+            continue
+        x, y = proj.xy(lon, lat)
+        if not (MAP[0] + 16 < x < MAP[2] - 16 and MAP[1] + 16 < y < MAP[3] - 16):
+            continue
+        if region_shown >= 12:
+            break
+        if _label(d, (x, y), _short(name, 20), _font(10), (157, 193, 194), used,
+                  bg=(7, 17, 24)):
+            region_shown += 1
+
+    # ядерные удары — поверх подписей, чтобы эпицентр и осадки не терялись
+    img, strike_info = _draw_strikes(img, proj, bounds, a, b)
+    d = ImageDraw.Draw(img, "RGBA")
 
     # компас и масштаб
     _compass(d, MAP[2] - 70, MAP[1] + 270)
     _scale(d, proj, bounds)
 
     # легенда
-    lx0, ly0, lx1, ly1 = MAP[2] - 390, MAP[1] + 18, MAP[2] - 18, MAP[1] + 228
+    lx0, ly0, lx1, ly1 = MAP[2] - 390, MAP[1] + 18, MAP[2] - 18, MAP[1] + 288
     d.rounded_rectangle([lx0, ly0, lx1, ly1], radius=9, fill=(6, 14, 24, 225), outline=(74, 105, 120, 220), width=1)
     _text(d, (lx0 + 16, ly0 + 11), "ЛЕГЕНДА", _font(16, True), GOLD)
     items = [(A_EDGE, f"A · {_short(na, 16)}", "сторона A"), (B_EDGE, f"B · {_short(nb, 16)}", "сторона B"),
              (GOLD, "линия фронта", "бои / соприкосновение"), (CAP, "столица", "звезда"),
              (A_FILL, "занято", "цвет + чёрная штриховка")]
+    if strike_info:
+        items.append(((255, 166, 86), "ядерный удар", "эпицентр и осадки"))
     yy = ly0 + 40
     for color, title, sub in items:
         if title == "столица":
@@ -911,7 +1501,7 @@ def build(w: dict):
     d.rectangle([W - 10, 0, W, 142], fill=(*B_EDGE, 230))
     _text(d, (52, 21), "ВОЕННАЯ КАРТА", _font(42, True), WHITE, shadow=True)
     _text(d, (52, 76), _fit_text(d, f"{na}  ↔  {nb}", _font(29, True), 760), _font(29, True), GOLD, shadow=True)
-    _text(d, (54, 119), f"ТЕАТР ВОЕННЫХ ДЕЙСТВИЙ · ХОД {w.get('turn') or 0} · {len(visible)} стран в кадре",
+    _text(d, (54, 119), f"ТЕАТР ВОЕННЫХ ДЕЙСТВИЙ · ХОД {w.get('turn') or 0} · {len(visible)} стран · области и населённые пункты",
           _font(16), MUTED)
     try:
         fnum = json.loads(w.get("fnum") or "{}")
@@ -924,19 +1514,27 @@ def build(w: dict):
         _text(d, (chip_x + 12, 31), label, _font(13, True), color)
         _text(d, (chip_x + 12, 48), value, _font(17, True), WHITE)
         chip_x += 236
-    _text(d, (W - 510, 104), "NATURAL EARTH · ТЕАТР ВОЕННЫХ ДЕЙСТВИЙ", _font(13, True), MUTED)
+    _text(d, (W - 510, 104), "NATURAL EARTH · ГРАНИЦЫ · ADMIN-1 · PLACES", _font(13, True), MUTED)
 
     # нижние панели
     fy = MAP[3] + 20
     front_txt = str(w.get("front") or "Фронт ещё не определён.")
     forces_txt = str(w.get("forces") or "Силы не заданы.")
     shift_txt = f"Сдвиг: A +{km_a:.0f} км · B +{km_b:.0f} км"
+    strike_line = ""
+    if strike_info:
+        strike_line = " · ".join(
+            f"{s.get('place') or 'удар'} ({_mt_text(s.get('mt'))} Мт, осадки ~{s.get('fallout_km', '?')} км)"
+            for s in strike_info[-3:])
+        strike_line = "ЯДЕРНЫЕ УДАРЫ: " + strike_line
     control = ctl if isinstance(ctl, dict) else {}
     ca = ", ".join(str(x) for x in (control.get("A") or [])[:6]) or "—"
     cb = ", ".join(str(x) for x in (control.get("B") or [])[:6]) or "—"
-    _panel(d, (MAP[0], fy, MAP[0] + 620, H - 22), "ЛИНИЯ ФРОНТА",
-           [(_short(x, 72), _font(15), MUTED) for x in _wrap(front_txt, 70)[:2]]
-           + [(shift_txt, _font(14, True), GOLD)], GOLD)
+    front_lines = [(_short(x, 72), _font(15), MUTED) for x in _wrap(front_txt, 70)[:2]]
+    front_lines += [(shift_txt, _font(14, True), GOLD)]
+    if strike_line:
+        front_lines.append((_short(strike_line, 76), _font(12, True), (255, 166, 86)))
+    _panel(d, (MAP[0], fy, MAP[0] + 620, H - 22), "ЛИНИЯ ФРОНТА", front_lines, GOLD)
     _panel(d, (MAP[0] + 636, fy, MAP[0] + 1060, H - 22), "СИЛЫ НА ФРОНТЕ",
            [(f"A · {_name(a)}: {_fmt_int(fnum.get('A'))}", _font(15, True), A_EDGE),
             (f"B · {_name(b)}: {_fmt_int(fnum.get('B'))}", _font(15, True), B_EDGE),
@@ -944,7 +1542,7 @@ def build(w: dict):
     _panel(d, (MAP[0] + 1076, fy, MAP[2], H - 22), "КОНТРОЛЬ",
            [(f"A: {_short(ca, 55)}", _font(13), A_EDGE), (f"B: {_short(cb, 55)}", _font(13), B_EDGE)],
            GOLD)
-    _text(d, (MAP[2], H - 4), "Natural Earth · реальные контуры · линия фронта условная",
+    _text(d, (MAP[2], H - 4), "Natural Earth · контуры, области и населённые пункты · линия фронта условная",
           _font(12), (103, 132, 145), anchor="rs")
 
     out = io.BytesIO()
@@ -962,6 +1560,10 @@ def build(w: dict):
         caption += f"🏴 <b>Контроль:</b> A — {esc(_short(ca, 120))}; B — {esc(_short(cb, 120))}\n"
     if forces_txt:
         caption += f"👥 <b>Силы:</b> {esc(_short(forces_txt.replace(chr(10), ' · '), 180))}\n"
+    if strike_info:
+        caption += "☢️ <b>Ядерные удары:</b> " + esc("; ".join(
+            f"{s.get('place') or '—'} — {_mt_text(s.get('mt'))} Мт, осадки ~{s.get('fallout_km', '?')} км"
+            for s in strike_info[-4:])) + "\n"
     caption += "<i>Контуры стран — Natural Earth. Линия фронта и стрелки — игровая схема.</i>"
     return out.getvalue(), caption
 

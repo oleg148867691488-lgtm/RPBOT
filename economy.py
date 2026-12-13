@@ -314,8 +314,10 @@ def _country_row(iso, year, base_year, is_current, gdp0, pop0, army0, milex0, de
     soc = (soc_state or {}).get(iso, {}) if soc_state else {}
     mob = float(soc.get("mobilization") or 0) if is_current else 0.0
     mig = float(soc.get("migration") or 0) if is_current else 0.0
+    pol = (soc.get("policies") or {}) if is_current else {}
     gdp_final = final_growth(gdp0, BASE_GROWTH["gdp"], 0) * cur_g + res_bonus
     gdp_final *= 1 - min(0.25, mob * 1.5 + mig * 1.5)
+    gdp_final *= {"mixed": 0.995, "war": 0.98, "total": 0.95}.get(pol.get("economy"), 1.0)
     pop_final = max(1.0, final_growth(pop0, BASE_GROWTH["pop"], 1) - deaths) if pop0 else 0.0
     if mig and pop_final:
         pop_final = max(1.0, pop_final * (1 - min(0.5, mig)))
@@ -324,6 +326,7 @@ def _country_row(iso, year, base_year, is_current, gdp0, pop0, army0, milex0, de
         army_final = float(war_force)
     if is_current and mob and pop_final:
         army_final += pop_final * mob          # мобилизация добавляет людей в строй
+    army_final *= {"limited": 1.02, "universal": 1.05}.get(pol.get("conscription"), 1.0)
 
     ref_gdp = gdp0 if gdp0 > 0 else max(res_bonus, 0.0)
     debt = ref_gdp * (_clip(debt_ratio, 0.0, 300.0) if debt_ratio > 0 else 35.0) / 100.0 if ref_gdp else 0.0

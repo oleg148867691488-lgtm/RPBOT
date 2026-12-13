@@ -48,6 +48,7 @@ import ui
 import un
 import nuclear
 import experiments
+import societyui
 import wars
 import worldbank
 from handlers import handle_message, verdict_command
@@ -130,6 +131,7 @@ async def post_init(app: Application):
         BotCommand("nuclear", "Ядерный проект и арсенал"),
         BotCommand("nukecode", "Подтвердить запуск кодом из лички"),
         BotCommand("experiments", "Экспериментальные проекты страны"),
+        BotCommand("laws", "Законы и мобилизация страны"),
         BotCommand("op", "Тайная операция"),
         BotCommand("spy", "Шпионаж: кража секретов"),
         BotCommand("intel", "Прокачать разведку страны"),
@@ -289,6 +291,7 @@ def main():
     app.add_handler(CommandHandler(["nuclear", "nuke"], nuclear.nuclear_command))
     app.add_handler(CommandHandler("nukecode", nuclear.code_command))
     app.add_handler(CommandHandler(["experiments", "experimental", "exp", "projects"], experiments.command))
+    app.add_handler(CommandHandler(["laws", "society", "mobilization"], societyui.command))
     app.add_handler(CommandHandler("mycountry", gc.mycountry_command))
     app.add_handler(CommandHandler("myorg", players.myorg_command))
     app.add_handler(CommandHandler("myperson", persons.myperson_command))
@@ -342,6 +345,7 @@ def main():
     app.add_handler(CallbackQueryHandler(un.callback, pattern=r"^un:"))
     app.add_handler(CallbackQueryHandler(nuclear.callback, pattern=r"^nuc:"))
     app.add_handler(CallbackQueryHandler(experiments.callback, pattern=r"^exp:"))
+    app.add_handler(CallbackQueryHandler(societyui.callback, pattern=r"^soc:"))
     app.add_handler(CallbackQueryHandler(agencyui.callback, pattern=r"^ag:"))
     app.add_handler(CallbackQueryHandler(aiwars.callback, pattern=r"^aw:"))
     app.add_handler(CallbackQueryHandler(ownerpanel.callback, pattern=r"^ow:"))
