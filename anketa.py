@@ -3,9 +3,11 @@ ANKETA.PY — анкеты игроков.
 
 Админ отвечает командой /anketa на сообщение игрока с анкетой (текст или фото с подписью).
 Бот разбирает анкету (шаблон «государство» или «организация»), показывает сводку с предупреждениями
-и кнопками ✅ Одобрить / ❌ Отклонить. После одобрения автор анкеты сам попадает в страну/организацию,
-анкета сохраняется как «карточка» (/card), игрок получает уведомление.
+и кнопками ✅ Одобрить / ❌ Отклонить. Подписи понимаются с номером/без, с двоеточием/тире/без него,
+в том числе «1) государство», «1)государство: Дания», «Страна — Королевство Дания»; официальные формы
+стран («Королевство Дания») сопоставляются с обычными названиями.
 """
+import html
 import json
 import logging
 import re
@@ -82,77 +84,406 @@ PERSON_FIELDS = [
 RECOMMENDED = {"country": ("president", "capital", "pop", "army"),
                "org": ("leader", "hq", "type", "functions"),
                "person": ("age", "citizen", "role", "bio")}
-_LINE = re.compile(r"^\s*(?:\d{1,2}\s*[.)]\s*)?([^:：\n]{2,45}?)\s*[:：]\s*(.*)$")
 _YUZ = re.compile(r"\bюз", re.I)
 _EMPTY = {"", "-", "—", "–", "?", "…", "..."}
-
-
 _ORDER = {"country": ["name", "flag", "president", "vice_president", "pm", "capital", "ideology",
+
                       "gdp", "gdp_pc", "budget", "military_pct", "healthcare", "education", "conscription",
                       "nukes", "pop", "army", "reserve", "continent", "yuz"],
           "org": ["name", "flag", "leader", "hq", "type", "structure", "size", "functions", "methods",
                   "budget", "enemies", "yuz"],
           "person": ["name", "age", "citizen", "role", "bio", "capital", "ties", "goals", "yuz"]}
+# --- терпимый разбор анкеты: подписи могут быть без пробела, без двоеточия и с синонимами ---
+_NAME_LABELS = {
+    "country": ("государство", "государства", "страна", "страны", "держава", "название",
+                "название государства", "название страны", "наименование", "наименование государства",
+                "официальное название"),
+    "org": ("организация", "название", "название организации", "наименование",
+            "наименование организации", "официальное название"),
+    "person": ("имя", "фио", "полное имя", "имя персонажа", "персонаж", "название"),
+}
+_EXTRA_LABELS = {
+    "country": {
+        "флаг": "flag", "символика": "flag", "герб": "flag",
+        "президент": "president", "глава государства": "president", "правитель": "president",
+        "лидер": "president", "монарх": "president", "король": "president", "королева": "president",
+        "вице президент": "vice_president", "заместитель президента": "vice_president",
+        "премьер": "pm", "премьер министр": "pm", "глава правительства": "pm",
+        "столица": "capital", "главный город": "capital",
+        "идеология": "ideology", "политический строй": "ideology", "политический режим": "ideology",
+        "форма правления": "ideology", "строй": "ideology", "режим": "ideology",
+        "медицина": "healthcare", "здравоохранение": "healthcare",
+        "образование": "education", "военные расходы": "military_pct", "военный бюджет": "military_pct",
+        "оборонные расходы": "military_pct", "расходы на оборону": "military_pct", "оборона": "military_pct",
+        "военнообязанность": "conscription", "призыв": "conscription", "воинская обязанность": "conscription",
+        "ввп": "gdp", "валовой внутренний продукт": "gdp",
+        "ввп на душу": "gdp_pc", "ввп на душу населения": "gdp_pc", "ввп на человека": "gdp_pc",
+        "бюджет": "budget", "гос бюджет": "budget", "государственный бюджет": "budget",
+        "ядерное оружие": "nukes", "ядерное": "nukes", "яо": "nukes", "атомное оружие": "nukes",
+        "население": "pop", "численность населения": "pop", "жители": "pop",
+        "армия": "army", "регулярная армия": "army", "вооруженные силы": "army",
+        "вооружённые силы": "army", "резерв": "reserve", "резервы": "reserve",
+        "континент": "continent", "часть света": "continent",
+    },
+    "org": {
+        "организация": "name", "название организации": "name", "наименование организации": "name",
+        "символика": "flag", "герб": "flag", "эмблема": "flag",
+        "руководитель": "leader", "лидер": "leader", "глава": "leader", "директор": "leader",
+        "командир": "leader", "глава организации": "leader",
+        "штаб квартира": "hq", "штаб": "hq", "база": "hq", "резиденция": "hq",
+        "тип": "type", "вид": "type", "структура": "structure", "состав": "structure",
+        "численность": "size", "размер": "size", "функции": "functions", "цели": "functions",
+        "задачи": "functions", "методы": "methods", "тактика": "methods",
+        "бюджет": "budget", "противники": "enemies", "враги": "enemies",
+    },
+    "person": {
+        "имя": "name", "фио": "name", "имя персонажа": "name", "персонаж": "name",
+        "возраст": "age", "лет": "age", "гражданство": "citizen", "гражданская принадлежность": "citizen",
+        "национальность": "citizen", "страна": "citizen", "подданство": "citizen",
+        "профессия": "role", "должность": "role", "род занятий": "role", "занятие": "role",
+        "биография": "bio", "история": "bio", "о себе": "bio",
+        "капитал": "capital", "состояние": "capital", "ресурсы": "capital", "деньги": "capital",
+        "связи": "ties", "влияние": "ties", "знакомства": "ties",
+        "цели": "goals", "цель": "goals",
+    },
+}
+
 
 
 def _fields(kind):
     """Поля в порядке анкеты (для вывода)."""
     table = {"country": COUNTRY_FIELDS, "org": ORG_FIELDS, "person": PERSON_FIELDS}[kind]
     return sorted(table, key=lambda r: _ORDER[kind].index(r[0]))
+_FORM_WORDS = {
+    "королевство", "королевства", "республика", "республики", "государство", "государства",
+    "княжество", "герцогство", "султанат", "эмират", "федерация", "федеративная", "федеративный",
+    "союз", "союзное", "содружество", "независимое", "независимая", "независимый",
+    "демократическая", "народная", "исламская", "социалистическая", "арабская", "великое",
+    "kingdom", "republic", "state", "principality", "federation", "commonwealth", "union",
+    "united", "independent", "the", "of",
+}
+_COUNTRY_ALIASES = {
+    "соединенное королевство": "GBR", "соединённое королевство": "GBR",
+    "united kingdom": "GBR", "great britain": "GBR", "britain": "GBR",
+    "королевство дания": "DNK", "kingdom of denmark": "DNK", "denmark": "DNK",
+    "республика корея": "KOR", "republic of korea": "KOR", "korea": "KOR", "корея": "KOR",
+    "кндр": "PRK", "северная корея": "PRK", "южная корея": "KOR",
+    "чешская республика": "CZE", "czech republic": "CZE",
+    "турецкая республика": "TUR", "turkish republic": "TUR",
+    "итальянская республика": "ITA", "italian republic": "ITA",
+    "французская республика": "FRA", "french republic": "FRA",
+    "российская федерация": "RUS", "russian federation": "RUS",
+    "соединенные штаты америки": "USA", "соединённые штаты америки": "USA",
+    "united states of america": "USA", "united states": "USA",
+    "китайская народная республика": "CHN", "people's republic of china": "CHN", "кнр": "CHN",
+    "оаэ": "ARE", "эмираты": "ARE", "объединенные арабские эмираты": "ARE",
+    "usa": "USA", "сша": "USA", "us": "USA", "uk": "GBR", "gb": "GBR",
+    "russia": "RUS", "рф": "RUS", "rf": "RUS", "ru": "RUS",
+    "uae": "ARE", "ksa": "SAU", "drc": "COD", "rok": "KOR", "dprk": "PRK",
+    "королевство нидерландов": "NLD", "королевство бельгия": "BEL", "королевство испания": "ESP",
+    "королевство швеция": "SWE", "королевство норвегия": "NOR", "королевство таиланд": "THA",
+    "султанат оман": "OMN", "государство израиль": "ISR", "государство палестина": "PSE",
+    "республика беларусь": "BLR", "республика казахстан": "KAZ", "республика узбекистан": "UZB",
+    "республика молдова": "MDA", "республика армения": "ARM", "республика азербайджан": "AZE",
+    "республика грузия": "GEO", "республика сербия": "SRB", "республика польша": "POL",
+    "республика болгария": "BGR", "республика румыния": "ROU", "республика венгрия": "HUN",
+    "республика греция": "GRC", "республика хорватия": "HRV", "республика словения": "SVN",
+    "республика словакия": "SVK", "республика эстония": "EST", "республика латвия": "LVA",
+    "республика литва": "LTU", "республика финляндия": "FIN", "республика индия": "IND",
+    "республика индонезия": "IDN", "республика филиппины": "PHL", "королевство марокко": "MAR",
+    "королевство саудовская аравия": "SAU", "королевство иордания": "JOR",
+    "королевство камбоджа": "KHM", "королевство бутан": "BTN",
+}
+_TAG = re.compile(r"</?(?:b|strong|i|em|u|s|code|pre|a|blockquote|tg-spoiler)[^>]*>", re.I)
+_SEP = re.compile(r"\s*(?::|：|=|\||—|–)\s*")
+_DASH_SEP = re.compile(r"\s+-\s+")
+_NUM_LEAD = re.compile(r"^\s*(?:(?:№|#|N)\s*)?\d{1,3}\s*(?:[.)\]:\-–—])?\s*", re.I)
+_SYMBOL_LEAD = re.compile(r"^\s*(?:[^\w\s]+\s*)+")
+_NEW_ITEM = re.compile(r"^\s*\d{1,3}\s*(?:\)|\.(?!\d)|:)\s*")
+
+
+def _norm_label(s) -> str:
+    s = str(s or "").lower().replace("ё", "е")
+    s = re.sub(r"[^\w]+", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _table_kind(table) -> str:
+    if table is COUNTRY_FIELDS:
+        return "country"
+    if table is ORG_FIELDS:
+        return "org"
+    return "person"
+
+
+_LABEL_ALIASES, _LABEL_PREFIXES = {}, {}
+for _kind, _table in (("country", COUNTRY_FIELDS), ("org", ORG_FIELDS), ("person", PERSON_FIELDS)):
+    _d = {}
+    for _key, _label, _marks in _table:
+        _d[_norm_label(_label)] = _key
+    for _n in _NAME_LABELS[_kind]:
+        _d[_n] = "name"
+    _d.update(_EXTRA_LABELS[_kind])
+    _keys = {r[0] for r in _table}
+    _LABEL_ALIASES[_kind] = {k: v for k, v in _d.items() if k and v in _keys}
+    _LABEL_PREFIXES[_kind] = sorted(_LABEL_ALIASES[_kind], key=len, reverse=True)
+
 
 
 def _match(label: str, table):
-    low = label.lower().strip()
+    low = _norm_label(label)
+    if not low:
+        return None
+    kind = _table_kind(table)
+    if low in _NAME_LABELS[kind]:
+        return "name"
+    if low in _LABEL_ALIASES[kind]:
+        return _LABEL_ALIASES[kind][low]
     if _YUZ.search(low):
         return "yuz"
     for key, _, marks in table:
-        if any(m in low for m in marks):
+        if any(_norm_label(m) in low for m in marks):
             return key
     return None
 
 
-def parse(text: str):
-    """(вид, {ключ: значение}) или (None, {}) если это не похоже на анкету."""
-    def run(table):  # table — в порядке приоритета совпадений
-        out, cur = {}, None
-        for line in (text or "").splitlines():
-            m = _LINE.match(line)
-            key = _match(m.group(1), table) if m else None
-            if key and key not in out:
-                cur = key
-                out[cur] = m.group(2).strip()
-            elif cur and line.strip():
-                out[cur] = (out[cur] + " " + line.strip()).strip()        # продолжение значения на след. строках
-        return out
-    c, o, pe = run(COUNTRY_FIELDS), run(ORG_FIELDS), run(PERSON_FIELDS)
-    kind = None
-    for line in (text or "").splitlines():                    # вид берём по подписи первого пункта с названием/именем
-        m = _LINE.match(line)
+def _clean_line(line) -> str:
+    s = html.unescape(str(line or ""))
+    s = _TAG.sub(" ", s)
+    s = s.replace("\u00a0", " ").replace("\u200b", "").replace("\ufeff", "")
+    s = _SYMBOL_LEAD.sub("", s)
+    s = _NUM_LEAD.sub("", s)
+    s = _SYMBOL_LEAD.sub("", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _clean_value(line) -> str:
+    s = html.unescape(str(line or ""))
+    s = _TAG.sub(" ", s)
+    s = s.replace("\u00a0", " ").replace("\u200b", "")
+    s = re.sub(r"\s+", " ", s).strip()
+    s = re.sub(r"^(?:[—–•·]\s*)+", "", s)
+    s = re.sub(r"^(\*{1,3}|_{1,3})\s*", "", s)
+    s = re.sub(r"\s*(\*{1,3}|_{1,3})$", "", s)
+    return re.sub(r"^(\*{1,3}|_{1,3})(.*?)\1$", r"\2", s).strip()
+
+
+def _label_text(s) -> str:
+    s = re.sub(r"[*_`]+", " ", str(s or ""))
+    s = s.strip(" \t.:：-—–|=")
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _camel_split(s: str) -> str:
+    return re.sub(r"(?<=[а-яёa-z])(?=[А-ЯЁ])", " ", s)
+
+
+def _exact_key(label: str, table):
+    return _LABEL_ALIASES[_table_kind(table)].get(_norm_label(label))
+
+
+def _prefix_key(clean: str, table):
+    """Найти известную подпись в начале строки без двоеточия: «Государство Дания»."""
+    kind = _table_kind(table)
+    low = clean.lower().replace("ё", "е")
+    for alias in _LABEL_PREFIXES[kind]:
+        if not low.startswith(alias):
+            continue
+        if len(low) > len(alias) and low[len(alias)] not in " \t-—–:,.()[]«»*_/;":
+            continue
+        rest = clean[len(alias):].lstrip(" \t-—–:,.()[]«»*_/;")
+        return _LABEL_ALIASES[kind][alias], rest, alias
+    return None
+
+
+def _parse_line(line, table):
+    clean = _clean_line(line)
+    if not clean:
+        return None
+    for pat in (_SEP, _DASH_SEP):
+        m = pat.search(clean)
         if not m:
             continue
-        lab = m.group(1).lower()
-        if "назван" in lab:
-            kind = "org" if "организац" in lab else "country" if "государств" in lab else None
-            break
-        if "персонаж" in lab or lab.strip(" .0123456789)") in ("имя", "фио") or "имя персонажа" in lab:
-            kind = "person"
+        label = _label_text(clean[:m.start()])
+        key = _match(label, table)
+        if key:
+            return key, _clean_value(clean[m.end():]), label
+    clean = _camel_split(clean)
+    key = _exact_key(clean, table)
+    if key:
+        return key, "", clean
+    got = _prefix_key(clean, table)
+    if got:
+        key, rest, label = got
+        return key, _clean_value(rest), label
+    return None
+
+
+def _lines(text):
+    text = re.sub(r"<br\s*/?>", "\n", str(text or ""), flags=re.I)
+    for line in text.splitlines():
+        # анкета может быть в одну строку: «1) Государство: Дания 2) Флаг: …»
+        for part in re.split(r"(?=\s+\d{1,3}\s*[.)]\s+)", line):
+            if part.strip():
+                yield part
+
+
+def _kind_of_label(label: str):
+    low = _norm_label(label)
+    if "организац" in low:
+        return "org"
+    if "государств" in low or "стран" in low or "держав" in low:
+        return "country"
+    if "имя" in low or "фио" in low or "персонаж" in low:
+        return "person"
+    return None
+
+
+def _run(lines, table):
+    out, cur, name_label = {}, None, ""
+    for raw in lines:
+        parsed = _parse_line(raw, table)
+        if parsed:
+            key, val, label = parsed
+            if key == "name" and not name_label:
+                name_label = label
+            if key not in out:
+                out[key] = val
+                cur = key
+            elif not out.get(key) and val:
+                out[key] = val
+                cur = key
+            else:
+                cur = None
+            continue
+        if cur:
+            if _NEW_ITEM.match(raw) and (":" in raw or "：" in raw):
+                cur = None                                  # это новый неизвестный пункт, не продолжение
+                continue
+            val = _clean_value(raw)
+            if val:
+                out[cur] = (out[cur] + " " + val).strip()    # продолжение значения на след. строках
+    return out, name_label
+
+
+def parse(text: str):
+    """(вид, {ключ: значение}) или (None, {}) если это не похоже на анкету."""
+    lines = list(_lines(text))
+    c, clabel = _run(lines, COUNTRY_FIELDS)
+    o, olabel = _run(lines, ORG_FIELDS)
+    pe, plabel = _run(lines, PERSON_FIELDS)
+    kind = None
+    labels = [label for label in (clabel, olabel, plabel) if label]
+    # «Имя» важнее, чем «Страна» (в анкете персонажа это гражданство, а не название государства)
+    for label in labels:
+        if "организац" in _norm_label(label):
+            kind = "org"
             break
     if kind is None:
-        best = max((len(c), "country"), (len(o), "org"), (len(pe), "person"))
-        kind = best[1]
+        for label in labels:
+            if _kind_of_label(label) == "person":
+                kind = "person"
+                break
+    if kind is None:
+        for label in labels:
+            if _kind_of_label(label) == "country":
+                kind = "country"
+                break
+    if kind is None:
+        # если подпись нейтральная («Название») — смотрим, какие поля вообще нашлись
+        unique = {
+            "country": {"president", "capital", "pop", "army", "gdp", "budget", "continent", "nukes"},
+            "org": {"leader", "hq", "type", "functions", "methods", "size"},
+            "person": {"age", "citizen", "role", "bio", "ties", "goals"},
+        }
+        groups = {"country": c, "org": o, "person": pe}
+        kind = max(groups, key=lambda k: len(groups[k]) + 3 * len(unique[k] & set(groups[k])))
     fields = {"country": c, "org": o, "person": pe}[kind]
     fields = {k: re.sub(r"\s+", " ", v).strip()[:FIELD_MAX] for k, v in fields.items()}
-    if "name" not in fields or len(fields) < 4:
+    if not fields.get("name") or len(fields) < 4:
         return None, {}
     return kind, fields
 
 
 def _filled(v) -> bool:
     return (v or "").strip() not in _EMPTY
+_COUNTRY_ALIASES_COMPACT = {_compact_k: _v for _compact_k, _v in
+                            ((re.sub(r"[^\w]+", "", _k), _v) for _k, _v in _COUNTRY_ALIASES.items())}
 
 
-def _norm(s: str) -> str:
-    return re.sub(r"[^\w]+", " ", (s or "").lower().replace("ё", "е")).strip()
+def _country_key(name) -> str:
+    s = html.unescape(str(name or ""))
+    s = _TAG.sub(" ", s)
+    s = _camel_split(s)
+    s = s.lower().replace("ё", "е").replace("_", " ")
+    s = re.sub(r"[^\w]+", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _compact(s: str) -> str:
+    return re.sub(r"[^\w]+", "", s or "")
+
+
+def _strip_country_form(key: str) -> str:
+    words = [w for w in (key or "").split() if w]
+    while words and words[0] in _FORM_WORDS:
+        words.pop(0)
+    while words and words[-1] in _FORM_WORDS:
+        words.pop()
+    return " ".join(words)
+
+
+def _country_candidates(name):
+    key = _country_key(name)
+    out = []
+
+    def add(value):
+        if value and value not in out:
+            out.append(value)
+
+    add(key)
+    add(_strip_country_form(key))
+    # «королевстводания» / «республикакорея» — служебное слово слитно с названием
+    for form in sorted(_FORM_WORDS, key=len, reverse=True):
+        if key.startswith(form) and len(key) > len(form):
+            tail = key[len(form):].strip()
+            add(tail)
+            add(_strip_country_form(tail))
+    add(_compact(key))
+    add(_compact(_strip_country_form(key)))
+    return out
+
+
+def _find_country_code(name):
+    """ISO страны с учётом официальных форм, слитного написания и синонимов."""
+    candidates = _country_candidates(name)
+    for key in candidates:
+        iso = _COUNTRY_ALIASES.get(key) or _COUNTRY_ALIASES_COMPACT.get(_compact(key))
+        if iso:
+            return iso
+    for value in [name] + candidates:
+        found = find_countries(value)
+        if found:
+            return found[0]
+    return None
+
+
+def _same_name(label: str, name: str, iso: str = None) -> bool:
+    """«Королевство Дания» = «Дания»; «Новая Россия» — не «Россия»."""
+    raw, lab = _country_key(name), _country_key(label)
+    if not raw or not lab:
+        return False
+    if raw == lab:
+        return True
+    core = _strip_country_form(raw)
+    lcore = _strip_country_form(lab)
+    if (core and core == lab) or (core and core == lcore):
+        return True
+    if iso and (_COUNTRY_ALIASES.get(raw) == iso or _COUNTRY_ALIASES_COMPACT.get(_compact(raw)) == iso):
+        return True
+    # лишними могут быть только служебные слова: «Королевство», «Республика», «of»...
+    return not [w for w in raw.split() if w not in lab.split() and w not in _FORM_WORDS]
+
 
 
 # ---------------------------------------------------------------- хранилище неразобранных анкет
@@ -188,19 +519,9 @@ def _take(tok: str):
 # ---------------------------------------------------------------- разбор намерения: куда зачислить
 
 def _country_name_error(name: str):
-    if not (3 <= len(name) <= 40) or not players._NAME_OK.match(name) or not re.search(r"[^\W\d_]", name):
-        return "Название государства: 3–40 символов, только буквы/цифры/пробел и - . , ' « » ( ) № ! +"
+    if not (2 <= len(name) <= 40) or not players._NAME_OK.match(name) or not re.search(r"[^\W\d_]", name):
+        return "Название государства: 2–40 символов, только буквы/цифры/пробел и - . , ' « » ( ) № ! +"
     return None
-
-
-_GENERIC = {"республика", "королевство", "княжество", "государство", "народная", "демократическая", "исламская",
-            "социалистическая", "арабская", "великое", "герцогство", "султанат", "эмират", "федеративная", "союзная"}
-
-
-def _same_name(label: str, name: str) -> bool:
-    """Официальное длинное название («Республика Беларусь») — та же страна, что «Беларусь»; «Новая Россия» — нет."""
-    core = " ".join(w for w in _norm(name).split() if w not in _GENERIC)
-    return core == _norm(label) or _norm(name) == _norm(label)
 
 
 def plan(kind: str, fields: dict):
@@ -237,11 +558,11 @@ def plan(kind: str, fields: dict):
     if any(v.lower() == name.lower() for v in orgs.values()):
         out["error"] = "Такое название уже занято организацией."
         return out
-    found = find_countries(name)
+    found = _find_country_code(name)
     if found:
-        iso = found[0]
+        iso = found
         out.update(code=iso, label=ISO_RU.get(iso, iso), how="страна из списка")
-        if not _same_name(ISO_RU.get(iso, ""), name):
+        if not _same_name(ISO_RU.get(iso, ""), name, iso):
             out["warn"].append(f"в анкете «{name}», бот распознал как «{ISO_RU.get(iso, iso)}». "
                                "Если это та же страна — жми «Одобрить», если другая — «🆕 Как новую страну».")
             out["can_new"] = True
@@ -303,8 +624,9 @@ async def anketa_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     kind, fields = parse(target.text or target.caption or "")
     if not kind:
-        await safe_reply(msg, "🤷 Не похоже на анкету: нужны пункты вида «1. Название государства: …» "
-                              "или «1. Название организации: …».")
+        await safe_reply(msg, "🤷 Не похоже на анкету. Подойдут, например: <code>1) Государство: Дания</code>, "
+                              "<code>1. Страна — Дания</code> или <code>1) Государство</code> и значение следующей строкой. "
+                              "Для организации — «Название организации», для персонажа — «Имя».")
         return
     user = target.from_user
     entry = {"kind": kind, "fields": fields, "uid": user.id, "username": user.username or "",
@@ -342,9 +664,9 @@ def _apply(entry: dict, as_new: bool):
             return None, None, err
         label = ISO_RU.get(code, pl["label"])
     elif kind == "person":
-        found = find_countries(f.get("citizen", ""))
+        found = _find_country_code(f.get("citizen", ""))
         cap = anketacheck.parse_number(f.get("capital")) if f.get("capital") else None
-        code, err = persons.register(pl["label"], f.get("role", ""), found[0] if found else "", entry["uid"], capital=cap,
+        code, err = persons.register(pl["label"], f.get("role", ""), found or "", entry["uid"], capital=cap,
                                      bio=f.get("bio", ""), extra={"goals": f.get("goals", ""), "ties": f.get("ties", ""), "age": f.get("age", "")})
         if err:
             return None, None, err

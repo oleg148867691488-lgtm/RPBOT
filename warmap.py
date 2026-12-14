@@ -166,6 +166,23 @@ def _place_name(name):
 
 
 
+def _caption_safe(lines, limit: int = 950) -> str:
+    """Собрать подпись под фото с запасом ниже лимита Telegram (1024 символа)."""
+    out, total = [], 0
+    for line in lines:
+        line = str(line or "")
+        if not line:
+            continue
+        if total + len(line) + (1 if out else 0) > limit:
+            break
+        out.append(line)
+        total += len(line) + (1 if len(out) > 1 else 0)
+    text = "\n".join(out)
+    if len(text) > limit:
+        text = text[:limit].rsplit("\n", 1)[0] + "\n<i>…</i>"
+    return text
+
+
 def _short(s, n):
     s = str(s or "")
     return s if len(s) <= n else s[:max(1, n - 1)] + "…"
@@ -806,6 +823,74 @@ def _resolve_control(a: str, b: str, ctl: dict):
     return out, unresolved
 
 
+def _same_geo(a: dict, b: dict) -> bool:
+    return (a.get("kind") == b.get("kind") and a.get("iso") == b.get("iso")
+            and _norm_geo(a.get("name")) == _norm_geo(b.get("name")))
+
+
+def _looks_partial(text: str) -> bool:
+    return bool(re.search(r"юго-запад|юго-восток|северо-запад|северо-восток|"
+                          r"юге|севере|западе|востоке|км|километ", str(text or "").lower()))
+
+
+def _partial_entries(a: str, b: str, ctl: dict, resolved: list, front_text: str = ""):
+    """Пометить/добавить частичное продвижение, если вердикт дал небольшой advance_km."""
+    try:
+        km = int(float(ctl.get("advance_km") or 0))
+    except (TypeError, ValueError):
+        km = 0
+    side = str(ctl.get("advance_side") or "").upper()
+    if side not in ("A", "B") or not (0 < km <= 60):
+        return resolved
+    took = ctl.get("took") if isinstance(ctl.get("took"), dict) else {}
+    names = []
+    for v in took.values():
+        if isinstance(v, list):
+            names.extend(str(x) for x in v if str(x).strip())
+    # уже существующий контроль, который в этом ходе взят только частично
+    for raw in names:
+        entry = _match_control_name(raw, a, b)
+        if not entry:
+            continue
+        if entry.get("iso") == side:
+            continue
+        found = None
+        for e in resolved:
+            if e.get("side") == side and e.get("iso") != side and _same_geo(e, entry):
+                found = e
+                e["partial"] = True
+                e["advance_km"] = km
+                break
+        if found is None:
+            resolved.append({"side": side, "kind": entry["kind"], "iso": entry["iso"],
+                             "name": entry["name"], "row": entry.get("row"),
+                             "place": entry.get("place"), "raw": raw,
+                             "partial": True, "advance_km": km})
+    # сам текст контроля мог быть «юго-запад области на 5 км»
+    for e in resolved:
+        if (e.get("side") == side and e.get("iso") != side and not e.get("partial")
+                and _looks_partial(e.get("raw") or e.get("name") or "")):
+            e["partial"] = True
+            e["advance_km"] = km
+    # фронт может прямо назвать область/город, даже если provinces пуст
+    seen = {(e.get("kind"), e.get("iso"), _norm_geo(e.get("name"))) for e in resolved}
+    for _lon, _lat, name in _text_geo_points(front_text, a, b, limit=6):
+        entry = _match_control_name(name, a, b)
+        if not entry:
+            continue
+        key = (entry.get("kind"), entry.get("iso"), _norm_geo(entry.get("name")))
+        if key in seen:
+            continue
+        if entry.get("iso") == side:
+            continue
+        seen.add(key)
+        resolved.append({"side": side, "kind": entry["kind"], "iso": entry["iso"],
+                         "name": entry["name"], "row": entry.get("row"),
+                         "place": entry.get("place"), "raw": name,
+                         "partial": True, "advance_km": km})
+    return resolved
+
+
 def _control_boxes(resolved) -> list:
     boxes = []
     for e in resolved or []:
@@ -1426,6 +1511,9 @@ def _draw_control_areas(img, proj, resolved):
         return img
     for e in resolved:
         side, iso = e.get("side"), e.get("iso")
+        if e.get("partial") and e.get("_geom"):
+            img = _paint_partial(img, e)
+            continue
         if e.get("kind") == "region" and e.get("row"):
             rings = e["row"].get("rings") or []
             if iso != side:
@@ -1454,6 +1542,134 @@ def _draw_control_areas(img, proj, resolved):
     return img
 
 
+def _region_mask(size, proj, row):
+    from PIL import Image, ImageDraw
+    mask = Image.new("L", size, 0)
+    if not row:
+        return mask
+    md = ImageDraw.Draw(mask)
+    for ring in row.get("rings") or []:
+        pts = proj.ring(ring)
+        if len(pts) >= 3:
+            md.polygon(pts, fill=255)
+    return mask
+
+
+def _partial_geometry(size, proj, bounds, ra, rb, a, b, ctl, e):
+    """Геометрия частичного продвижения: узкая полоса от реального фронта в глубь района."""
+    from PIL import Image, ImageDraw, ImageChops
+    try:
+        km = float(e.get("advance_km") or ctl.get("advance_km") or 0)
+    except (TypeError, ValueError):
+        km = 0
+    if km <= 0:
+        return None
+    depth = max(4, min(90, int(round(km / max(.05, _km_per_px(proj, bounds))))))
+    side = e.get("side")
+    attacker, defender = (ra, rb) if side == "A" else (rb, ra)
+    if not attacker or not defender:
+        return None
+    ax, ay = proj.xy(*_centroid(attacker))
+    dx, dy = proj.xy(*_centroid(defender))
+    ux, uy = dx - ax, dy - ay
+    ln = max(1.0, (ux * ux + uy * uy) ** .5)
+    ux, uy = ux / ln, uy / ln
+    vx, vy = -uy, ux
+    p = e.get("place")
+    row = e.get("row")
+    if p:
+        focus = proj.xy(float(p["lon"]), float(p["lat"]))
+    elif row:
+        focus = proj.xy(float(row["label"][0]), float(row["label"][1]))
+    else:
+        return None
+    polys = []
+    if e.get("kind") == "city":
+        # город — небольшой плацдарм вокруг названного пункта, а не вся область
+        r = max(10, min(40, depth + 5))
+        x, y = focus
+        mask = _circle_mask(size, (x, y), r)
+        if row:
+            mask = ImageChops.multiply(mask, _region_mask(size, proj, row))
+        mask = ImageChops.multiply(mask, _country_mask(size, proj, defender))
+        clip = Image.new("L", size, 0)
+        ImageDraw.Draw(clip).rectangle(proj.rect, fill=255)
+        mask = ImageChops.multiply(mask, clip)
+        return {"mask": mask, "polys": [], "center": focus, "depth": r} if mask.getbbox() else None
+    border = _shared_border(ra, rb) if ra and rb else []
+    if row:
+        bb = row.get("bbox") or (0, 0, 0, 0)
+        border = [q for q in border if bb[0] - .5 <= q[0] <= bb[2] + .5 and bb[1] - .5 <= q[1] <= bb[3] + .5]
+    imgpts = [proj.xy(*q) for q in border]
+    if len(imgpts) >= 2:
+        idx = min(range(len(imgpts)), key=lambda i: (imgpts[i][0] - focus[0]) ** 2 + (imgpts[i][1] - focus[1]) ** 2)
+        lo, hi = max(0, idx - 2), min(len(imgpts), idx + 3)
+        seq = imgpts[lo:hi]
+        for p1, p2 in zip(seq, seq[1:]):
+            polys.append([p1, p2, (p2[0] + ux * depth, p2[1] + uy * depth),
+                          (p1[0] + ux * depth, p1[1] + uy * depth)])
+    if not polys:
+        # не нашли участок границы — показываем узкий плацдарм у самого ориентира
+        width = max(18, min(70, depth * 3))
+        x, y = focus
+        polys = [[(x - vx * width / 2, y - vy * width / 2),
+                  (x + vx * width / 2, y + vy * width / 2),
+                  (x + vx * width / 2 + ux * depth, y + vy * width / 2 + uy * depth),
+                  (x - vx * width / 2 + ux * depth, y - vy * width / 2 + uy * depth)]]
+    zone = Image.new("L", size, 0)
+    zd = ImageDraw.Draw(zone)
+    for poly in polys:
+        zd.polygon(poly, fill=255)
+    if row:
+        zone = ImageChops.multiply(zone, _region_mask(size, proj, row))
+    zone = ImageChops.multiply(zone, _country_mask(size, proj, defender))
+    clip = Image.new("L", size, 0)
+    ImageDraw.Draw(clip).rectangle(proj.rect, fill=255)
+    zone = ImageChops.multiply(zone, clip)
+    if not zone.getbbox():
+        return None
+    cx = sum(p[0] for p in polys[0]) / len(polys[0])
+    cy = sum(p[1] for p in polys[0]) / len(polys[0])
+    return {"mask": zone, "polys": polys, "center": (int(cx), int(cy)), "depth": depth}
+
+
+def _prepare_partial_geometry(size, proj, bounds, resolved, ra, rb, a, b, ctl):
+    for e in resolved or []:
+        if e.get("partial"):
+            e["_geom"] = _partial_geometry(size, proj, bounds, ra, rb, a, b, ctl, e)
+    return resolved
+
+
+def _paint_partial(img, e):
+    geom = e.get("_geom")
+    if not geom:
+        return img
+    from PIL import Image, ImageDraw, ImageChops
+    mask = geom["mask"]
+    color = _control_fill_color(e["side"])
+    fill = Image.new("RGBA", img.size, (*color, 0))
+    fill.putalpha(mask.point(lambda v: int(v * .86)))
+    img = Image.alpha_composite(img, fill)
+    hatch = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    hd = ImageDraw.Draw(hatch)
+    for off in range(-img.size[1], img.size[0] + img.size[1], 12):
+        hd.line([(off, 0), (off + img.size[1], img.size[1])], fill=(8, 14, 18, 120), width=2)
+    hatch.putalpha(ImageChops.multiply(hatch.getchannel("A"), mask.point(lambda v: int(v * .42))))
+    img = Image.alpha_composite(img, hatch)
+    if geom.get("polys"):
+        d = ImageDraw.Draw(img, "RGBA")
+        for poly in geom["polys"]:
+            if len(poly) >= 2:
+                d.line(list(poly) + [poly[0]], fill=(*_control_edge_color(e["side"]), 235), width=2)
+    cx, cy = geom.get("center") or (0, 0)
+    if cx and cy:
+        rr = max(6, min(18, int(geom.get("depth") or 6)))
+        d = ImageDraw.Draw(img, "RGBA")
+        d.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], outline=(*_control_edge_color(e["side"]), 220), width=2)
+        d.line([(cx - rr * 1.4, cy), (cx + rr * 1.4, cy)], fill=(*_control_edge_color(e["side"]), 180), width=1)
+    return img
+
+
 def _circle_mask(size, center, radius):
     from PIL import Image, ImageDraw
     mask = Image.new("L", size, 0)
@@ -1464,7 +1680,7 @@ def _circle_mask(size, center, radius):
 
 def _control_masks(size, proj, ra, rb, resolved):
     """Маски фактического контроля A/B; занятые районы вычитаются у обороняющейся стороны."""
-    from PIL import Image, ImageDraw
+    from PIL import Image, ImageDraw, ImageChops
     masks = {"A": _country_mask(size, proj, ra), "B": _country_mask(size, proj, rb)}
     for e in resolved or []:
         side = e.get("side")
@@ -1472,6 +1688,12 @@ def _control_masks(size, proj, ra, rb, resolved):
             continue
         other = "B" if side == "A" else "A"
         if e.get("iso") == side:
+            continue
+        if e.get("partial") and e.get("_geom"):
+            mask = e["_geom"].get("mask")
+            if mask:
+                masks[side] = ImageChops.lighter(masks[side], mask)
+                masks[other] = Image.composite(Image.new("L", size, 0), masks[other], mask)
             continue
         if e.get("kind") == "region" and e.get("row"):
             own_d = ImageDraw.Draw(masks[side])
@@ -1609,6 +1831,8 @@ def _draw_control_labels(draw, proj, resolved):
             text = f"{e['side']} · {_short(e.get('name') or 'город', 22)}"
         else:
             continue
+        if e.get("partial"):
+            text += f" · ≈{int(e.get('advance_km') or 0)} км"
         x, y = proj.xy(lon, lat)
         if not (MAP[0] + 16 < x < MAP[2] - 16 and MAP[1] + 16 < y < MAP[3] - 16):
             continue
@@ -2066,6 +2290,7 @@ def build(w: dict):
         return _fallback(w)
     ctl = _control(w)
     resolved, unresolved = _resolve_control(a, b, ctl)
+    resolved = _partial_entries(a, b, ctl, resolved, str(w.get("front") or ""))
     battles = _battle_entries(a, b, ctl)
     focus_points = _focus_geo_points(a, b, ctl, str(w.get("front") or ""))
     if not battles:
@@ -2079,6 +2304,7 @@ def build(w: dict):
     show_inset = bool(is_far)
     legend_left = False
     proj = _Proj(bounds, MAP)
+    _prepare_partial_geometry((W, H), proj, bounds, resolved, ra, rb, a, b, ctl)
 
     img = _gradient(W, H, OCEAN_TOP, OCEAN_BOTTOM).convert("RGBA")
     d = ImageDraw.Draw(img, "RGBA")
@@ -2213,7 +2439,7 @@ def build(w: dict):
         lx0, lx1 = MAP[0] + 18, MAP[0] + 368
     else:
         lx0, lx1 = MAP[2] - 368, MAP[2] - 18
-    ly0, ly1 = MAP[1] + 18, MAP[1] + 318
+    ly0, ly1 = MAP[1] + 18, MAP[1] + 355
     d.rounded_rectangle([lx0, ly0, lx1, ly1], radius=9, fill=(6, 14, 24, 225), outline=(74, 105, 120, 220), width=1)
     _text(d, (lx0 + 16, ly0 + 11), "ЛЕГЕНДА", _font(16, True), GOLD)
     front_item = (GOLD, "линия соприкосновения", "граница зон контроля") if adjacent else \
@@ -2223,6 +2449,8 @@ def build(w: dict):
              (A_FILL, "оккупировано", "цвет + штриховка"), ((255, 166, 86), "бои", "эпизоды из вердикта")]
     if strike_info:
         items.append(((255, 166, 86), "ядерный удар", "эпицентр и осадки"))
+    if any(e.get("partial") for e in resolved):
+        items.append((A_OCC_FILL, "частичное продвижение", "полоса ≈км от фронта"))
     yy = ly0 + 40
     for color, title, sub in items:
         if title == "столица":
@@ -2237,6 +2465,10 @@ def build(w: dict):
         elif title == "бои":
             for r, c in ((10, (255, 120, 62, 80)), (5, (255, 220, 130, 240))):
                 d.ellipse([lx0 + 25 - r, yy + 6 - r, lx0 + 25 + r, yy + 6 + r], fill=c)
+        elif title == "частичное продвижение":
+            d.rectangle([lx0 + 14, yy - 2, lx0 + 37, yy + 14], fill=(*A_OCC_FILL, 255))
+            for off in range(lx0 + 12, lx0 + 40, 6):
+                d.line([(off, yy + 15), (off + 8, yy - 3)], fill=(5, 13, 20, 220), width=2)
         else:
             d.rectangle([lx0 + 14, yy - 2, lx0 + 37, yy + 14], fill=color)
         _text(d, (lx0 + 50, yy - 2), title, _font(14, True), WHITE)
@@ -2304,32 +2536,21 @@ def build(w: dict):
 
     out = io.BytesIO()
     img.convert("RGB").save(out, format="PNG")
-    caption = (f"🗺 <b>Карта войны · {esc(na)} ↔ {esc(nb)}</b>\n"
-               f"🔁 Ход: <b>{w.get('turn') or 0}</b> · 🎯 <b>Театр:</b> {esc(theater_name)}"
-               f"{' · экспедиционный' if is_far else ''}\n"
-               f"🧭 <b>Фронт:</b> {esc(_short(front_txt, 220))}\n"
-               f"📈 <b>{esc(shift_txt)}</b>\n")
-    ann_a, ann_b = world.annexed_by(a), world.annexed_by(b)
-    if ann_a:
-        caption += f"🏴 <b>В составе A:</b> {esc(', '.join(_name(x) for x in ann_a[:8]))}\n"
-    if ann_b:
-        caption += f"🏴 <b>В составе B:</b> {esc(', '.join(_name(x) for x in ann_b[:8]))}\n"
+    lines = [f"🗺 <b>Карта войны · {esc(na)} ↔ {esc(nb)}</b>",
+             f"🔁 Ход: <b>{w.get('turn') or 0}</b> · 🎯 <b>Театр:</b> {esc(_short(theater_name, 28))}"
+             f"{' · экспедиционный' if is_far else ''}",
+             f"🧭 <b>Фронт:</b> {esc(_short(front_txt, 110))}",
+             f"📈 <b>{esc(shift_txt)}</b>"]
     if ca != "—" or cb != "—":
-        caption += f"🏴 <b>Контроль из вердикта:</b> A — {esc(_short(ca, 120))}; B — {esc(_short(cb, 120))}\n"
-    if resolved:
-        shown = ", ".join(f"{e['side']} {e['name']}" for e in resolved[:8])
-        caption += f"📍 <b>Нанесено на карту:</b> {esc(shown)}\n"
+        lines.append(f"🏴 <b>Контроль:</b> A — {esc(_short(ca, 60))}; B — {esc(_short(cb, 60))}")
     if unresolved_txt:
-        caption += f"⚠️ <b>{esc(unresolved_txt)}</b>\n"
+        lines.append(f"⚠️ {esc(_short(unresolved_txt, 100))}")
+    if ctl.get("advance_km"):
+        lines.append(f"↪️ Последний прорыв: <b>≈{int(ctl.get('advance_km') or 0)} км</b>")
     if battles:
-        caption += "💥 <b>Бои:</b> " + esc(", ".join(b["name"] for b in battles[:4])) + "\n"
-    if forces_txt:
-        caption += f"👥 <b>Силы:</b> {esc(_short(forces_txt.replace(chr(10), ' · '), 180))}\n"
-    if strike_info:
-        caption += "☢️ <b>Ядерные удары:</b> " + esc("; ".join(
-            f"{s.get('place') or '—'} — {_mt_text(s.get('mt'))} Мт, осадки ~{s.get('fallout_km', '?')} км"
-            for s in strike_info[-4:])) + "\n"
-    caption += "<i>Контуры стран — Natural Earth; области и бои — по данным последнего вердикта.</i>"
+        lines.append("💥 <b>Бои:</b> " + esc(_short(", ".join(b["name"] for b in battles[:3]), 90)))
+    lines.append("<i>Подробности — на карте; подпись сокращена под лимит Telegram.</i>")
+    caption = _caption_safe(lines)
     return out.getvalue(), caption
 
 

@@ -172,6 +172,11 @@ def _map_back(wid: int):
 
 
 async def _send_map_photo(message, data: bytes, caption: str, wid: int):
+    if len(caption or "") > 1000:
+        try:
+            caption = warmap._caption_safe(str(caption).splitlines())
+        except Exception:
+            caption = str(caption)[:950]
     await message.reply_photo(
         photo=InputFile(io.BytesIO(data), filename=f"war_{wid}.png"),
         caption=caption, parse_mode="HTML", reply_markup=_map_back(wid))
@@ -1051,6 +1056,8 @@ async def run_verdict(bot, user, wid: int):
                 ctl["stall"] = 0
             elif ratio >= 1.2:
                 ctl["stall"] = ctl["stall"] + 1
+        ctl["advance_km"] = int(adv) if atk in ("A", "B") else 0
+        ctl["advance_side"] = atk if atk in ("A", "B") else ""
         turn_no = (w["turn"] or 0) + 1
         new_ops, closed_ops = [], []
         for o in (d.get("operations") if isinstance(d.get("operations"), list) else [])[:8]:    # многоходовые операции: десант, осада, окружение…
