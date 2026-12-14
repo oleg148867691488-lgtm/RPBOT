@@ -4,6 +4,7 @@ ANKETACHECK.PY — проверка данных в анкете игрока.
 Что проверяется у государства:
 • числа: «70 млрд», «9 млн», «60 тыс», «$1.2 trillion» разбираются в числа; текст вместо числа — ошибка;
 • согласованность: ВВП на душу ≈ ВВП / население; армия и резерв — разумная доля населения; бюджет — разумная доля ВВП;
+• деньги можно писать в долларах, рублях, евро, гривнах, тенге, юанях и других валютах — пересчёт в $ по текущему курсу мира/валют игроков;
 • реальная страна — сверка со Всемирным банком на РП-год (население, ВВП, ВВП на душу, численность вооружённых сил),
   столица, континент, ядерное оружие (есть ли оно у страны на самом деле);
 • выдуманная страна — столица не должна быть столицей другой страны, континент должен быть континентом.
@@ -74,6 +75,155 @@ def _unit(tail: str) -> float:
 
 def _has_unit(text: str) -> bool:
     return any(n in (text or "").lower() for n, _m in _UNITS) or bool(re.search(r"\d\s*[kmbtкмт]\b", (text or "").lower()))
+
+
+# Курс валют для денежных полей анкеты. Берём динамические котировки мира (world.market),
+# а для валют игроков — текущий курс из currencies.load(). Всё считаем в РП-долларах.
+_FX_PAIRS = {
+    "RUB": ("usdrub", False), "EUR": ("eurusd", True), "GBP": ("gbpusd", True),
+    "CNY": ("usdcny", False), "JPY": ("usdjpy", False), "CHF": ("usdchf", False),
+    "TRY": ("usdtry", False), "INR": ("usdinr", False), "BRL": ("usdbrl", False),
+    "KRW": ("usdkrw", False), "MXN": ("usdmxn", False), "ZAR": ("usdzar", False),
+    "CAD": ("usdcad", False), "AUD": ("usdaud", False), "SEK": ("usdsek", False),
+    "NOK": ("usdnok", False), "PLN": ("usdpln", False), "UAH": ("usduah", False),
+    "KZT": ("usdkzt", False),
+}
+_DEFAULT_FX = {
+    "usdrub": 30.0, "eurusd": 1.30, "gbpusd": 1.60, "usdcny": 6.80, "usdjpy": 100.0,
+    "usdchf": 1.0, "usdtry": 1.5, "usdinr": 45.0, "usdbrl": 2.0, "usdkrw": 1100.0,
+    "usdmxn": 12.0, "usdzar": 7.0, "usdcad": 1.0, "usdaud": 1.0, "usdsek": 7.0,
+    "usdnok": 6.0, "usdpln": 3.0, "usduah": 5.0, "usdkzt": 150.0,
+}
+_KNOWN_CODES = {"USD", "RUB", "EUR", "GBP", "CNY", "JPY", "CHF", "TRY", "INR", "BRL",
+                "KRW", "MXN", "ZAR", "CAD", "AUD", "SEK", "NOK", "PLN", "UAH", "KZT"}
+_CURRENCY_PATTERNS = (
+    (r"канадск\w*\s+доллар(?:а|ов|ы|ах|е|у)?|cad", "CAD"),
+    (r"австралийск\w*\s+доллар(?:а|ов|ы|ах|е|у)?|aud", "AUD"),
+    (r"доллар(?:а|ов|ы|ах|ам|ами|е|у)?|долл\.?|бакс\w*|usd", "USD"),
+    (r"рубл(?:ь|я|ей|и|ю|ем|е|ях|ям|ями|ами)?|руб\.?|rur|rub|р\.", "RUB"),
+    (r"евро|eur", "EUR"),
+    (r"фунт(?:а|ов|ы|ах|е|у)?|стерлинг\w*|gbp", "GBP"),
+    (r"юан(?:ь|я|ей|и|ях|е)?|yuan|rmb|cny", "CNY"),
+    (r"иен(?:а|ы|у|е|ах)?|йен(?:а|ы|у|е|ах)?|jpy", "JPY"),
+    (r"франк(?:а|ов|и|ах|е)?|chf", "CHF"),
+    (r"лир(?:а|ы|у|е|ах)?|try", "TRY"),
+    (r"гривн(?:а|ы|у|е|ах|ей|ен)?|uah", "UAH"),
+    (r"тенге|kzt", "KZT"),
+    (r"рупи(?:я|и|й|ю|ях)?|inr", "INR"),
+    (r"реал(?:а|ов|ы|ах|е|у)?|brl", "BRL"),
+    (r"вон(?:а|ы|у|е|ах)?|krw", "KRW"),
+    (r"песо|mxn", "MXN"),
+    (r"рэнд(?:а|ов|ы|е|ах)?|zar", "ZAR"),
+    (r"злот(?:ый|ого|ые|ых|ом)?|pln", "PLN"),
+    (r"шведск\w*\s+крон\w*|sek", "SEK"),
+    (r"норвежск\w*\s+крон\w*|nok", "NOK"),
+)
+_CURRENCY_SYMBOLS = (("₽", "RUB"), ("€", "EUR"), ("£", "GBP"), ("₴", "UAH"),
+                     ("₸", "KZT"), ("₺", "TRY"), ("$", "USD"), ("¥", "CNY"))
+
+
+def _custom_currencies() -> dict:
+    try:
+        import currencies
+        data = currencies.load()
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def currency_of(text) -> str | None:
+    """Код валюты в строке: рубли/доллары/евро/гривны/тенге/юани/иены... или валюта игрока."""
+    raw = str(text or "")
+    if not raw.strip():
+        return None
+    low = raw.lower().replace("ё", "е")
+    custom = _custom_currencies()
+    if custom:
+        # имя валюты игрока проверяем раньше слов вроде «рубль»/«доллар»
+        for code, rec in sorted(custom.items(), key=lambda kv: -len(str((kv[1] or {}).get("name") or ""))):
+            name = str((rec or {}).get("name") or "").strip().lower().replace("ё", "е")
+            if len(name) >= 3 and re.search(r"(?<![а-яa-z])" + re.escape(name) + r"(?![а-яa-z])", low):
+                return str(code).upper()
+        for code in custom:
+            if re.search(r"(?<![a-zа-я])" + re.escape(str(code)) + r"(?![a-zа-я])", raw, re.I):
+                return str(code).upper()
+    for code in sorted(_KNOWN_CODES, key=len, reverse=True):
+        if re.search(r"(?<![a-zа-я])" + re.escape(code) + r"(?![a-zа-я])", raw, re.I):
+            return code
+    for pattern, code in _CURRENCY_PATTERNS:
+        if re.search(r"(?<![а-яa-z])(?:" + pattern + r")(?![а-яa-z])", low):
+            return code
+    for symbol, code in _CURRENCY_SYMBOLS:
+        if symbol in raw:
+            return code
+    return None
+
+
+def _fx_value(pair: str) -> float:
+    try:
+        import world
+        m = world.market()
+        v = m.get("v", {}) if isinstance(m, dict) else {}
+        if pair in v:
+            return float(v[pair])
+    except Exception:
+        pass
+    try:
+        import world
+        return float(world.ASSETS[pair][1])
+    except Exception:
+        return float(_DEFAULT_FX.get(pair, 1.0))
+
+
+def currency_rate(code: str) -> float | None:
+    """Сколько РП-долларов стоит 1 единица валюты (динамический курс)."""
+    code = str(code or "").upper()
+    if code == "USD":
+        return 1.0
+    if code in _FX_PAIRS:
+        pair, multiply = _FX_PAIRS[code]
+        val = _fx_value(pair)
+        if val <= 0:
+            return None
+        return val if multiply else 1.0 / val
+    try:
+        import currencies
+        rec = currencies.load().get(code)
+        rate = float((rec or {}).get("rate") or 0)
+        if rate > 0:
+            return 1.0 / rate                      # курс валюты игрока: единиц за $1
+    except Exception:
+        pass
+    return None
+
+
+def parse_money(text, default_currency: str = "USD"):
+    """(сумма в РП-долларах, инфо о валюте/курсе). «100 млрд руб.» → USD по текущему курсу."""
+    raw = str(text or "")
+    value = parse_number(raw)
+    if value is None:
+        return None, {}
+    code = currency_of(raw) or str(default_currency or "USD").upper()
+    rate = currency_rate(code)
+    if rate is None:
+        return value, {"currency": code, "usd_per_unit": None, "units_per_usd": None,
+                       "converted": False, "unknown": True, "raw": raw}
+    return value * rate, {"currency": code, "usd_per_unit": rate,
+                          "units_per_usd": (1.0 / rate if rate else None),
+                          "converted": code != "USD", "unknown": False, "raw": raw}
+
+
+def money_usd(text, default_currency: str = "USD") -> float | None:
+    return parse_money(text, default_currency)[0]
+
+
+def money_rate_note(info: dict) -> str:
+    if not info or not info.get("converted") or info.get("unknown"):
+        return ""
+    code = info.get("currency") or ""
+    if info.get("units_per_usd"):
+        return f"1 $ = {info['units_per_usd']:.4g} {code}"
+    return f"1 {code} = {info.get('usd_per_unit', 0):.4g} $"
 
 
 def fmt(n: float) -> str:
@@ -197,7 +347,11 @@ def _check_person(f: dict, out: dict):
     elif HEADS.search(role):
         out["warns"].append(f"должность «{role[:30]}» — глава государства: решает админ (место может быть занято игроком или ИИ-страной)")
     cap_raw = f.get("capital", "")
-    cap = parse_number(cap_raw) if cap_raw else None
+    cap, capinfo = parse_money(cap_raw) if cap_raw else (None, {})
+    if capinfo.get("converted"):
+        out["oks"].append(f"Капитал: {cap_raw[:38]} → ≈${fmt(cap)} ({money_rate_note(capinfo)})")
+    elif capinfo.get("unknown"):
+        out["warns"].append(f"«Капитал»: не знаю курс {capinfo.get('currency')} — считаю число как доллары")
     if cap_raw and cap is None and not _NONE.match(cap_raw):
         out["errors"].append(f"«Капитал» — не число: «{cap_raw[:30]}»")
     elif cap is not None:
@@ -221,7 +375,12 @@ def _check_person(f: dict, out: dict):
 
 def _check_org(f: dict, out: dict):
     size = parse_number(f.get("size")) if f.get("size") else None
-    budget = parse_number(f.get("budget")) if f.get("budget") else None
+    budget_raw = f.get("budget", "")
+    budget, binfo = parse_money(budget_raw) if budget_raw else (None, {})
+    if binfo.get("converted"):
+        out["oks"].append(f"Бюджет: {budget_raw[:38]} → ≈${fmt(budget)} ({money_rate_note(binfo)})")
+    elif binfo.get("unknown"):
+        out["warns"].append(f"«Бюджет»: не знаю курс {binfo.get('currency')} — считаю число как доллары")
     if f.get("size") and size is None:
         out["errors"].append(f"«Численность» — не число: «{f['size'][:30]}»")
     elif size is not None:
@@ -256,24 +415,32 @@ async def _check_country(f: dict, plan: dict, out: dict, year):
     real = _is_real(code)
     names = {"gdp": "ВВП", "gdp_pc": "ВВП на душу", "budget": "Гос. бюджет", "pop": "Население", "army": "Регулярная армия", "reserve": "Резерв"}
     n = {}
+    money_keys = {"gdp", "gdp_pc", "budget"}
     for k, label in names.items():
         raw = f.get(k, "")
         if not raw or raw in ("-", "—", "–", "?"):
             continue
-        v = parse_number(raw)
+        if k in money_keys:
+            v, minfo = parse_money(raw)
+        else:
+            v, minfo = parse_number(raw), {}
         if v is None:
             if k == "reserve" and _NONE.match(raw):
                 n[k] = 0.0
                 continue
             out["errors"].append(f"«{label}» — не число: «{raw[:30]}»")
             continue
+        if minfo.get("converted"):
+            out["oks"].append(f"{label}: {raw[:38]} → ≈${fmt(v)} ({money_rate_note(minfo)})")
+        elif minfo.get("unknown"):
+            out["warns"].append(f"«{label}»: не знаю курс {minfo.get('currency')} — считаю число как доллары")
         if v < 0:
             out["errors"].append(f"«{label}» отрицательное")
             continue
         if k in ("gdp", "budget") and v < 1e6 and not _has_unit(raw):
             out["warns"].append(f"«{label}»: {raw[:25]} — укажи единицы (тыс/млн/млрд/трлн)")
         if k == "pop" and v < 1000 and not _has_unit(raw):
-            out["warns"].append(f"«Население»: {raw[:25]} — укажи единицы (тыс/млн)")
+            out["warns"].append(f"«{label}»: {raw[:25]} — укажи единицы (тыс/млн)")
         n[k] = v
     gdp, pc, bud, pop, army, res = (n.get(k) for k in ("gdp", "gdp_pc", "budget", "pop", "army", "reserve"))
 
@@ -323,6 +490,15 @@ async def _check_country(f: dict, plan: dict, out: dict, year):
             out["warns"].append(f"гос. бюджет — {share:.0%} от ВВП, обычно 15–50%")
         else:
             out["oks"].append(f"гос. бюджет — {share:.0%} от ВВП: разумно")
+    for pkey, plabel in (("healthcare", "Медицина (% ВВП)"), ("education", "Образование (% ВВП)"),
+                         ("transport", "Транспорт (% ВВП)")):
+        raw_s = f.get(pkey, "")
+        if raw_s and raw_s not in ("-", "—", "–", "?"):
+            val_s = parse_number(raw_s)
+            if val_s is None:
+                out["warns"].append(f"«{plabel}» — не число: «{raw_s[:20]}»")
+            elif val_s < 0 or val_s > 30:
+                out["warns"].append(f"«{plabel}» {val_s:g}% — необычная доля ВВП (обычно 0–30%)")
 
     # --- ядерное оружие
     raw = f.get("nukes", "")

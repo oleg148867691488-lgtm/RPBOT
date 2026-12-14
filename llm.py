@@ -188,22 +188,91 @@ async def call_gemini(messages: list, temperature: float = 0.3, key: str = None,
     return None
 
 
-async def ask(role: str, messages: list, temperature: float = 0.3):
-    """Groq (цепочка) -> Gemini. Возвращает текст или None.
-    role='war' — вердикты по войнам: сначала отдельный Gemini (GEMINI_WAR_KEY, Gemini 4 Hydrogen), при сбое — обычная цепочка 'verdict'."""
-    if role == "war":
-        keys = list(C.GEMINI_WAR_KEYS)
+async def _wait_war_result(tasks: list, deadline: float):
+    """Ждёт первый непустой результат задач до deadline; возвращает (результат, ещё_работающие)."""
+    pending = set(tasks)
+    while pending:
+        left = deadline - asyncio.get_running_loop().time()
+        if left <= 0:
+            break
+        done, pending = await asyncio.wait(pending, timeout=left, return_when=asyncio.FIRST_COMPLETED)
+        if not done:
+            break
+        for t in done:
+            if t.cancelled():
+                continue
+            try:
+                res = t.result()
+            except Exception as e:
+                log.warning("ИИ войны: задача завершилась ошибкой: %s", type(e).__name__)
+                res = None
+            if res:
+                return res, pending
+    return None, pending
+
+
+async def _stop_tasks(tasks: list):
+    for t in tasks:
+        if not t.done():
+            t.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def _ask_war(messages: list, temperature: float):
+    """Быстрый вердикт по войне: военная Gemini и запасная цепочка работают наперегонки.
+
+    Общий лимит — WAR_LLM_TIMEOUT, чтобы бот не ждал минутами. Сначала даём короткую фору
+    военной модели; если она молчит, параллельно запускаем Groq/обычную Gemini и берём
+    первый готовый ответ. Незавершённые запросы отменяются.
+    """
+    loop = asyncio.get_running_loop()
+    total = max(1.0, min(120.0, float(C.WAR_LLM_TIMEOUT)))
+    deadline = loop.time() + total
+    tasks = []
+    try:
         now = time.time()
-        keys.sort(key=lambda k: _key_cool.get(k, 0) > now)        # ключи, которые только что упёрлись в лимит, идут в конец
-        for i, key in enumerate(keys, 1):
-            result = await call_gemini(messages, temperature, key=key, model=C.GEMINI_WAR_MODEL,
-                                       thinking=C.GEMINI_WAR_THINKING, timeout=C.GEMINI_WAR_TIMEOUT, attempts=3 if len(keys) == 1 else 2)
+        keys = [k for k in dict.fromkeys(C.GEMINI_WAR_KEYS) if _key_cool.get(k, 0) <= now]
+        war_tasks = []
+        for key in keys:
+            t = asyncio.create_task(call_gemini(
+                messages, temperature, key=key, model=C.GEMINI_WAR_MODEL,
+                thinking=C.GEMINI_WAR_THINKING,
+                timeout=max(1.0, min(float(C.GEMINI_WAR_TIMEOUT), total)),
+                attempts=1,
+            ))
+            war_tasks.append(t)
+        tasks.extend(war_tasks)
+        war_pending = set(war_tasks)
+        if war_tasks:
+            grace = max(0.0, min(float(C.WAR_FAST_GRACE), total))
+            result, pending = await _wait_war_result(war_tasks, min(deadline, loop.time() + grace))
             if result:
                 return result
-            log.warning("Gemini для войн: ключ %d из %d не ответил%s", i, len(keys), ", беру резервный" if i < len(keys) else "")
-        if keys:
-            log.warning("Gemini для войн не ответил, перехожу на обычную цепочку")
-        role = "verdict"
+            war_pending = pending
+            log.info("Война: военная Gemini %s — подключаю быструю запасную цепочку",
+                     "ещё думает" if war_pending else "не ответила")
+        fallback = [asyncio.create_task(call_groq("verdict", messages, temperature))]
+        tasks.append(fallback[0])
+        if C.GEMINI_KEY:
+            left = max(1.0, deadline - loop.time())
+            t = asyncio.create_task(call_gemini(
+                messages, temperature, timeout=max(1.0, min(45.0, left)), attempts=1,
+            ))
+            fallback.append(t)
+            tasks.append(t)
+        result, _pending = await _wait_war_result(list(war_pending) + fallback, deadline)
+        return result
+    finally:
+        await _stop_tasks(tasks)
+
+
+async def ask(role: str, messages: list, temperature: float = 0.3):
+    """Groq (цепочка) -> Gemini. Возвращает текст или None.
+    role='war' — вердикты по войнам: военная Gemini и быстрая запасная цепочка идут наперегонки
+    с общим дедлайном WAR_LLM_TIMEOUT."""
+    if role == "war":
+        return await _ask_war(messages, temperature)
     result = await call_groq(role, messages, temperature)
     if result:
         return result

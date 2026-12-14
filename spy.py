@@ -21,6 +21,7 @@ import config as C
 import database as db
 import ops
 import world
+from auth import owner_all_ids
 from events import build_context, format_event, play_countries, publish, schedule_followup, split_headline
 from llm import ask
 from opsai import _auto_country, plan_score, plan_text, _axes
@@ -285,7 +286,7 @@ async def execute_spy(bot, user, spec: dict) -> str:
     if public_headline:
         out += "\n📢 Скандал попал в мировые новости."
     gm = out.replace("ОТЧЁТ", f"ЖУРНАЛ ГМ · от {esc(user.first_name or user.id)}", 1)
-    for owner in C.OWNER_IDS:
+    for owner in owner_all_ids():
         try:
             await bot.send_message(owner, gm, parse_mode="HTML")
         except Exception:
@@ -373,7 +374,7 @@ async def execute_infiltrate(bot, user, spec: dict) -> str:
            + (f"✅ <b>Итог: агент внедрён</b>\n🕴 Теперь: +{min(25, 8 * rank)}% к краже секретов этой страны, периодические донесения "
               "(в личку), но агента могут раскрыть. Список: /agents" if success else
               f"❌ <b>Итог: внедрение провалено</b>\n{reveal}" + ("\n📢 Скандал попал в мировые новости." if scandal else "")))
-    for owner in C.OWNER_IDS:
+    for owner in owner_all_ids():
         try:
             await bot.send_message(owner, out.replace("ОТЧЁТ", f"ЖУРНАЛ ГМ · от {esc(user.first_name or user.id)}", 1), parse_mode="HTML")
         except Exception:
@@ -497,7 +498,7 @@ async def _scandal(bot, user, spec, what: str, outcome: str, revealed: str, rp: 
 
 
 async def _gm_log(bot, user, text: str):
-    for owner in C.OWNER_IDS:
+    for owner in owner_all_ids():
         try:
             await bot.send_message(owner, text.replace("ОТЧЁТ", f"ЖУРНАЛ ГМ · от {esc(user.first_name or user.id)}", 1), parse_mode="HTML")
         except Exception:

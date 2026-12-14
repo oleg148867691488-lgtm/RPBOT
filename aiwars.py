@@ -28,7 +28,7 @@ import currencies
 import geo
 import database as db
 import world
-from auth import _bot_admin_ids, is_staff
+from auth import is_developer, is_staff, staff_ids
 from llm import ask
 from rptime import get_rp_datetime
 from textutils import esc, parse_json, shorten
@@ -174,7 +174,7 @@ def release_vassal(v: str) -> bool:
 # ---------------------------------------------------------------- вспомогательное
 
 def _recipients() -> set:
-    return set(C.OWNER_IDS) | _bot_admin_ids()
+    return staff_ids()
 
 
 async def _notify_staff(bot, text: str, markup=None) -> list:
@@ -584,6 +584,9 @@ async def aiwar_command(update, context):
         return
     args = [a.lower() for a in (context.args or [])]
     if args and args[0] in MODES:
+        if not is_developer(update.effective_user.id):
+            await safe_reply(msg, "❌ Менять режим войн ИИ может только разработчик.")
+            return
         await db.arun(db.set_setting, "aiwar_mode", args[0])
         await safe_reply(msg, f"✅ Войны ИИ-стран: <b>{MODES[args[0]]}</b>.")
         return

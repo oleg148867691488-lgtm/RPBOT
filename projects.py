@@ -12,6 +12,7 @@ import database as db
 import economy
 import geo
 import world
+from rptime import get_rp_datetime
 from textutils import esc, shorten
 from worldbank import ISO_RU
 
@@ -63,6 +64,12 @@ DOMAINS = {
     "infrastructure": ("Инфраструктурный проект", 3_500_000_000, 3,
                        r"железн|дорог|мост|порт|тоннел|метро|инфраструктур|высокоскоростн|магистрал|железнодорожн",
                        {"CHN": 5, "USA": 3, "JPN": 4, "DEU": 3, "FRA": 3, "RUS": 2, "IND": 2}),
+}
+# Минимальный год РП для технологий проекта (раньше — физически/технологически недоступно).
+DOMAIN_MIN_YEARS = {
+    "space": 1945, "nuclear": 1942, "missile": 1944, "aviation": 1903,
+    "armor": 1916, "shipbuilding": 1850, "cyber": 1970, "robotics": 1960,
+    "medicine": 1900, "energy": 1900, "industry": 1900, "infrastructure": 1900,
 }
 PROJECT_RE = re.compile("|".join(v[3] for v in DOMAINS.values()), re.I)
 INTENT_RE = re.compile(r"проект|программ|строительств|строит|постро|построй|сооруж|разработ|созда|запуск|производств|верф|возвед|введет|введёт|испытан|модерниз|реализ", re.I)
@@ -149,6 +156,63 @@ async def _gdp_live(iso: str) -> float:
     return 0.0
 
 
+def gdp_factor(gdp: float) -> float:
+    """Множитель цены проекта от ВВП: бедной стране проект обходится дороже,
+    богатой — дешевле (закупки, кадры, промышленная база)."""
+    try:
+        g = float(gdp or 0)
+    except (TypeError, ValueError):
+        g = 0.0
+    if g <= 0:
+        return 1.35
+    return min(3.0, max(0.55, (100e9 / max(g, 1e9)) ** 0.28))
+
+
+def risk_factors(iso: str) -> tuple:
+    """(напряжённость, идёт_ли_война, надбавка_к_цене)."""
+    try:
+        tension = float(world.tension().get(iso, 0.0))
+    except Exception:
+        tension = 0.0
+    try:
+        war = bool(world.at_war(iso))
+    except Exception:
+        war = False
+    risk = min(0.40, tension / 250.0 + (0.25 if war else 0.0))
+    return tension, war, risk
+
+
+async def country_price(iso: str, base_cost: float, domain: str = None, gdp: float = None,
+                        extra_exp: int = 0) -> dict:
+    """Динамическая цена проекта для конкретной страны.
+
+    Учитывает: опыт в отрасли (известные школы, уже построенные проекты, факты),
+    ВВП, напряжённость и войну. Возвращает словарь с ценой и множителями.
+    """
+    base_exp = _base_exp(iso, domain) if domain else 0
+    stored = _stored_exp(iso, domain) if domain else 0
+    facts = 0
+    if domain:
+        try:
+            facts = int(await db.arun(_facts_exp, iso, domain) or 0)
+        except Exception:
+            facts = 0
+    exp = max(0, min(5, base_exp + stored + facts + int(extra_exp or 0)))
+    if gdp is None:
+        gdp = await _gdp_live(iso)
+    try:
+        gdp_val = float(gdp or 0)
+    except (TypeError, ValueError):
+        gdp_val = 0.0
+    gfactor = gdp_factor(gdp_val)
+    tension, war, risk = risk_factors(iso)
+    cost = float(base_cost) * (1.0 - 0.10 * exp) * gfactor * (1.0 + risk)
+    cost = max(1_000_000, int(round(cost / 100_000.0) * 100_000))
+    return {"cost": cost, "base_cost": float(base_cost), "exp": exp, "known": base_exp,
+            "stored": stored, "facts": facts, "gdp": gdp_val, "gdp_factor": gfactor,
+            "tension": tension, "war": war, "risk": risk}
+
+
 async def analyze(iso: str, text: str):
     domain = detect(text)
     if not domain:
@@ -160,25 +224,28 @@ async def analyze(iso: str, text: str):
                           "Такие новости учитываются в обществе и экономике.")
         return None, "Не понял тип проекта. Напиши, например: «космическая программа», «ядерная программа», «авиалайнер», «завод»."
     label, base_cost, base_years, _rx, _known = DOMAINS[domain]
+    min_year = DOMAIN_MIN_YEARS.get(domain)
+    if min_year:
+        try:
+            year = int(get_rp_datetime().get("year") or 0)
+        except Exception:
+            year = 0
+        if year and year < min_year:
+            return None, (f"В {year} году технологий для проекта «{label}» ещё нет — "
+                          f"он станет доступен с {min_year} года РП.")
     if domain == "shipbuilding" and not geo.is_coastal(iso):
         return None, "У страны нет выхода к морю — подводные лодки и авианосцы ей недоступны."
-    base_exp = _base_exp(iso, domain)
-    stored = _stored_exp(iso, domain)
-    facts = await db.arun(_facts_exp, iso, domain)
-    exp = max(0, min(5, base_exp + stored + facts))
     gdp = await _gdp_live(iso)
-    gdp_factor = min(2.8, max(0.7, (100e9 / max(gdp, 1e9)) ** 0.22)) if gdp else 1.4
-    tension = float(world.tension().get(iso, 0.0))
-    war = 1 if world.at_war(iso) else 0
-    risk = min(0.35, tension / 300 + war * 0.22)
-    cost = base_cost * (1 - 0.12 * exp) * gdp_factor * (1 + risk)
-    years = base_years * (1 - 0.10 * exp) * (gdp_factor ** 0.5) * (1 + risk * 0.5)
+    price = await country_price(iso, base_cost, domain, gdp=gdp)
+    exp, gfactor, risk = price["exp"], price["gdp_factor"], price["risk"]
+    cost = price["cost"]
+    years = base_years * (1 - 0.10 * exp) * (gfactor ** 0.5) * (1 + risk * 0.5)
     title = shorten(re.sub(r"\s+", " ", text).strip(), 90)
     return {
         "domain": domain, "label": label, "title": title, "cost": cost,
         "years": years, "months": max(1, round(years * 12)), "exp": exp,
-        "gdp": gdp, "tension": tension, "war": bool(war), "known": base_exp,
-        "stored": stored, "facts": facts,
+        "gdp": price["gdp"], "tension": price["tension"], "war": price["war"], "known": price["known"],
+        "stored": price["stored"], "facts": price["facts"], "gdp_factor": gfactor, "risk": risk,
     }, None
 
 
@@ -221,6 +288,8 @@ async def auto_reply(message, tags, text: str):
         return
     est, err = await analyze(iso, text)
     if not est:
+        if err and "технологий для проекта" in err:
+            await safe_reply(message, "🚫 " + esc(err))
         return
     await safe_reply(message, "🔎 <b>Разбор проекта</b>\n\n" + format_estimate(iso, est))
 

@@ -3,8 +3,9 @@ COMMANDS.PY — команды и инлайн-меню.
 
 Публичные: /start /help /verdict /info /top /year (просмотр) /myid
 Админы:    /menu /stats /tags /facts /find /delfact /export /bulk /bulkworld
-           /year <год> /savechat /saveworld /clear_history /admins
-Владельцы: /clear_facts /deltag /addadmin /deladmin
+           /year <год> /clear_history /admins
+Владелец:  /addadmin /deladmin /promote /demote (управление локальными админами)
+Разработчик: /clear_facts /deltag /savechat /saveworld (чаты, темы, очистка базы)
 """
 
 import functools
@@ -21,6 +22,7 @@ from telegram.ext import ContextTypes
 import auth
 import config as C
 import database as db
+import themes
 import world
 from auth import is_owner, is_staff
 from handlers import (
@@ -55,6 +57,7 @@ def staff_only(fn):
 
 
 def owner_only(fn):
+    """Владелец или разработчик: локальное управление сервером (админы и т.п.)."""
     @functools.wraps(fn)
     async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE):
         user = update.effective_user
@@ -65,13 +68,13 @@ def owner_only(fn):
     return wrapper
 
 
-def main_owner_only(fn):
-    """Только главный владелец: управление админами и необратимые действия с базой."""
+def developer_only(fn):
+    """Только разработчик: чаты, темы сбора, очистка базы и опасные действия."""
     @functools.wraps(fn)
     async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE):
         user = update.effective_user
-        if not user or not auth.is_main_owner(user.id):
-            await safe_reply(update.effective_message, "❌ Только для главного владельца бота.")
+        if not user or not auth.is_developer(user.id):
+            await safe_reply(update.effective_message, "❌ Только для разработчика бота.")
             return
         return await fn(update, context)
     return wrapper
@@ -81,18 +84,27 @@ def main_owner_only(fn):
 # КЛАВИАТУРЫ И ТЕКСТЫ
 # =====================================================================
 
-def main_menu_keyboard():
-    return InlineKeyboardMarkup([
+def main_menu_keyboard(user_id: int | None = None):
+    is_dev = user_id is None or auth.is_developer(user_id)
+    rows = [
         [InlineKeyboardButton("📊 Статистика", callback_data="menu_stats"),
          InlineKeyboardButton("🏷 Теги", callback_data="menu_tags")],
-        [InlineKeyboardButton("💾 Тема фактов", callback_data="menu_savechat"),
-         InlineKeyboardButton("🌍 Тема мировых", callback_data="menu_saveworld")],
+    ]
+    if is_dev:
+        rows.append([InlineKeyboardButton("💾 Тема фактов", callback_data="menu_savechat"),
+                     InlineKeyboardButton("🌍 Тема мировых", callback_data="menu_saveworld")])
+    rows += [
         [InlineKeyboardButton("📍 Где храним?", callback_data="menu_wheresave"),
          InlineKeyboardButton("📅 Время РП", callback_data="menu_year")],
-        [InlineKeyboardButton("🧹 Очистить историю", callback_data="menu_clear_history"),
-         InlineKeyboardButton("🗑 Очистить базу", callback_data="menu_clear_facts")],
+        ([InlineKeyboardButton("🧹 Очистить историю", callback_data="menu_clear_history"),
+          InlineKeyboardButton("🗑 Очистить базу", callback_data="menu_clear_facts")]
+         if is_dev else
+         [InlineKeyboardButton("🧹 Очистить историю", callback_data="menu_clear_history")]),
         [InlineKeyboardButton("❓ Помощь", callback_data="menu_help")],
-    ])
+        [InlineKeyboardButton("🎨 Тема", callback_data="ui:th"),
+         InlineKeyboardButton("💸 Пожертвовать", callback_data="ui:don")],
+    ]
+    return InlineKeyboardMarkup(rows)
 
 
 def back_keyboard():
@@ -100,130 +112,28 @@ def back_keyboard():
 
 
 def text_main(bot_username: str = "") -> str:
-    mention = f"@{bot_username}" if bot_username else "@бот"
+    th = themes.current()
+    head = (f"{th['decor'] or '✦'} <b>RP BOT AI</b> {th['decor'] or '✦'}"
+            if th["key"] != "classic" else "🤖 <b>RP BOT AI</b>")
     return (
-        "🤖 <b>RP BOT AI</b>\n\n"
+        f"{head}\n\n"
         "📌 <b>Основные команды:</b>\n"
         "├ <code>#тег факт</code> — добавить факт\n"
-        f"├ <code>{esc(mention)}, что там у...</code> — вопрос\n"
         "├ <code>/verdict текст [год]</code> — вердикт\n"
         "├ <code>/info страна</code> — сводка по стране\n"
         "├ <code>/top 10 ввп</code> — топ стран\n"
         "└ <code>/bulk</code> — массовый импорт\n\n"
+        "💬 <i>Свободный чат с ботом отключён — используй команды и кнопки.</i>\n\n"
         "🛠 <b>Админ-панель:</b> жми кнопки ниже 👇\n\n"
-        f"{SEP}\n"
-        f"💡 <i>Разработчик: @{esc(C.DEVELOPER_USERNAME)}</i>"
+        f"{th['line']}\n"
+        f"<i>{esc(C.DEVELOPER_LABEL)}</i>"
     )
 
 
 def text_help(bot_username: str = "") -> str:
-    mention = f"@{bot_username}" if bot_username else "@бот"
-    return (
-        "📖 <b>ПОМОЩЬ</b>\n\n"
-        "🔹 <b>Сбор фактов</b>\n"
-        "В теме, сохранённой через /savechat:\n"
-        "<code>#россия ВВП 250 млрд (2002)</code>\n"
-        "→ Бот запомнит. Если NRP — отметит владельца. Можно несколько тегов: <code>#россия #армия ...</code>\n\n"
-        "🔹 <b>Мировые новости</b>\n"
-        "В теме /saveworld: <code>#НАТО начал распад (2010)</code>\n"
-        "→ Сохранится как мировая и учтётся в вердиктах.\n\n"
-        "🔹 <b>Вопросы</b>\n"
-        f"<code>{esc(mention)}, расскажи про Россию</code> (в личке можно без @)\n\n"
-        "🔹 <b>Вердикты</b>\n"
-        "<code>/verdict Ввести санкции против США 2008</code>\n"
-        "📨 Ответ свободной страны на ультиматум, деловое предложение, предложение союза или просьбу о помощи: "
-        "<code>/otvet Франция</code> или «что ответила Франция на деловое предложение?» "
-        "(страну с игроком бот не разыгрывает; ответ запоминается). На просьбу о помощи (гуманитарной, денежной, оружием) решает расчёт: "
-        "слабой стране под ударом помогают охотнее, а агрессору и «чужому лагерю» (Германия — РФ) оружия не дадут.\n"
-        "🪙 Своя валюта страны: <code>/newcurrency НОВР Новый рубль золото 500</code> — появится на бирже, курс зависит от золотого запаса, "
-        "напряжённости и событий в стране; список — <code>/currency</code>. Если новость объявляет о введении новой валюты, "
-        "бот добавит её сам; откат новости/поста уберёт такую валюту.\n"
-        "🕴 <code>/agents</code> — агентство теперь с кнопками: нанять, обучить, повысить, уволить, прокачать штаб.\n"
-        "Или командой <code>/verdict</code> в ответ на сообщение.\n"
-        f"Игроки: {C.VERDICT_LIMIT_PLAYER}/день (пауза {int(C.COOLDOWN_VERDICT_PLAYER)} с), "
-        f"админы: {C.VERDICT_LIMIT_STAFF}/день ({int(C.COOLDOWN_VERDICT_STAFF)} с).\n\n"
-        "🔹 <b>Страны</b>\n"
-        "<code>/info Россия</code> — сводка: база → World Bank → интернет.\n"
-        "<code>/top 10 ввп</code>, <code>/top 5 население 2010</code>, "
-        "<code>/top ввп на душу</code>, <code>/top 10 армия</code>, <code>/top потери</code>, <code>/top госдолг</code>, <code>/top бюджет</code>. Данные Всемирного банка дополняют анкеты игроков (📝) и вердикты войн (⚔️): текущая численность армий, потери, население минус погибшие.\n\n"
-        "🔹 <b>Сравнение и хроника</b>\n"
-        "<code>/vs Россия США [год]</code> — таблица экономики и армии рядом.\n"
-        "<code>/timeline Россия</code> — хронология фактов и вердиктов по годам.\n\n"
-        "🔹 <b>Мир живёт</b>\n"
-        "<code>/news</code> · <code>/market</code> · <code>/tension</code> — события, биржа, напряжённость.\n"
-        "<code>/economy</code> — экономика твоей страны: ВВП, население, армия, бюджет, госдолг и места в мире.\n"
-        "<code>/resource</code> — ресурсы страны, доли в мире, фиксация цены: <code>/resource price золото 1500</code>.\n"
-        "<code>/project космическая программа</code> — цена и срок проекта с учётом опыта страны (можно указать страну).\n"
-        "<code>/nuclear</code> — экспериментальный проект «Манхэттен»: произвольные заряды 0,1–10 000 Мт, "
-        "носители с разной дальностью, удары по городам и АЭС, осадки и аварии реакторов на карте; "
-        "коды запуска приходят в личку, подтверждение — <code>/nukecode 123456</code>. "
-        "Свой заряд: <code>/nuke build 250 icbm</code>.\n"
-        "<code>/experiments</code> — другие экспериментальные проекты: сухопутный крейсер, "
-        "атомные подводные лодки, авианосец, рельсотрон и т.п.\n"
-
-
-        "<code>/laws</code> — вручную менять мобилизацию и законы: армия против экономики, стабильности и миграции.\n"
-
-        "<code>/un</code> — ООН: голосования, веса стран и кто как голосует; голосуй кнопками под новостью или <code>/un vote yes|no|abstain</code>.\n"
-        "<code>/op</code> — покушение: опиши операцию своими словами, ИИ-ГМ оценит план (хороший/средний/слабый).\n"
-        "<code>/mycountry</code> — полная карточка твоей страны; <code>/mycountry Россия</code> — выбрать/сменить страну.\n"
-        "<code>/myorg Название</code> — вместо страны: своя организация (или вступить в существующую).\n"
-        "<code>/card [название]</code> — анкета страны/организации.\n"
-        "<code>/myperson Имя, профессия, страна</code> — играть за человека-персонажа; <code>/do</code> — его личное действие (кнопки с идеями или свой текст), <code>/me</code> — карточка, <code>/skills</code> и <code>/learn навык</code> — навыки (дипломатия, бизнес, "
-        "медиа, разведка, безопасность, лидерство): влияют на шанс успеха. Капитал растёт сам. У персонажа нет армии, шпионажа и валюты.\n"
-        "<code>/spy</code> — шпионаж (личка): красть чертежи и секретные новости (в том числе реальные проекты эпохи), "
-        "шпионить за страной, внедрять агентов в правительство и действовать через них. Стоимость операции, найм, обучение "
-        "и штаб списываются из бюджета твоей страны. Секретные новости тегом "
-        "ничего помечать не нужно — ГМ-ИИ сам по смыслу решает, секретно ли сообщение, и прячет его (в группе удаляет); "
-        "добыча — <code>/loot</code>; агенты в правительстве — <code>/agents</code>. <code>/intel 300к</code> — прокачать разведку: легче красть, легче защищать свои секреты и агентов.\n"
-        "<code>/divert Россия 500к</code> — агент ранга 3 выводит деньги из казны страны на твой счёт (риск растёт с суммой "
-        "за раз); <code>/launder счёт 300к</code> — отмыть грязные деньги (комиссия и небольшой риск); <code>/funds</code> — "
-        "твои счета.\n"
-        "<code>/compromise Россия</code> — агент пытается добыть компромат вместо кражи: ослабляет контрразведку страны "
-        "во всех будущих операциях.\n"
-        "<code>/agent sleep ID часы</code> — агент залегает на дно (не действует, но и не ловится); "
-        "<code>/agent promote ID</code> — попытаться повысить агента в ранге.\n"
-        "<code>/hire</code> — нанимать агентов за счёт бюджета страны (кандидаты с резюме); <code>/train A5 скрытность</code> — учить навыкам; "
-        "<code>/hq</code> — прокачка штаба агентства (постоянная); <code>/agents</code> — вся агентура; <code>/fire</code> — уволить. Степень шифрования ИИ определяет сам по тексту.\n"
-        "<code>/war</code> — меню войн: выбери войну и запиши ход; в карточке — 🗺 <b>Карта войны</b> и 🕊 <b>Запросить мир</b> (противник примет/отклонит или выставит требования); <code>/war_verdict</code> — вердикт ИИ-ГМ по войне "
-        "(история, дата, климат, местность, потери). Админ/владелец в карточке войны видит «↩️ Откат хода / вердикта»: можно удалить последний необработанный ход или вернуть состояние до последнего вердикта.\n"
-        "<code>#франция усилил охрану президента</code> — новость с тегом: ИИ-ГМ сам пересчитает защиту страны.\n"
-        "<code>/terror</code> — теракт (только в личке): опиши операцию своими словами, ИИ-ГМ сам поймёт место "
-        "и цель, оценит план и напишет потери. <code>/wars</code> — кто воюет.\n\n"
-        "🔹 <b>Время РП</b>\n"
-        "<code>/year</code> — показать дату РП. Админ: <code>/year 2010</code> — задать.\n"
-        "24 реальных часа = 1 год РП (2 часа ≈ месяц).\n\n"
-        "🔹 <b>Для админов</b>\n"
-        "/menu · /stats · /tags · /facts тег · /find текст · /delfact id · /export\n"
-        "/bulk и /bulkworld (реплаем на длинный текст) · /savechat · /saveworld\n"
-        "/clear_history · /admins · /ops\n"
-        "/event [тип] [страна] — событие вручную (теракт, кибер, рынок, митинг, забастовка, пропаганда, утрата, "
-        "инцидент, шок, дипломатия, альянс, открытие, выборы, коррупция, торговая война, стихия, эпидемия, переворот, мятеж) "
-        "· /security страна 0-100 — защита страны\n"
-        "/newsidea текст — дать свою идею новости, бот сам оформит (есть и в 🛠 → 🎲 События мира)\n"
-        "/war Страна1 Страна2 · /peace Страна1 Страна2 — война усиливает терроризм и протесты\n"
-        "/treasury Страна [сумма] — посмотреть или задать бюджет разведки страны (по умолчанию считается от ВВП)\n"
-        "/givefunds ID сумма — выдать игроку личные чистые деньги (не бюджет)\n"
-        "/addcountry Название — добавить новую страну РП · /secrets · /delsecret id — управление секретами\n"
-        "/rollback или слово «откат» — откатить новость (удалить из ленты и отменить последствия)\n"
-        "/aiwar off|approve|auto — войны стран без игроков (объявляют с 06:00 до 22:00 МСК, чаще с соседями и своим регионом); /aiwar declare А Б; /reach А Б — как страна достаёт другую; "
-        "/alliance А Б [force], /unalliance, /alliances; /vassal Вассал Сюзерен (у вассала нет внешней политики; ИИ и сам определяет вассалитет по ультиматумам, договорам и новостям), /unvassal, /vassals; /referendum Регион Страна — регион становится независимой страной (так же автоматически при референдуме в мировых новостях); /annex Победитель Проигравший, /unannex Страна\n"
-        "/ban @ник|ID, /unban, /ban list — бот игнорирует человека; /access on|off — в личке бот пускает только участников основной группы без мута; "
-        "/access leave on|off — автовыход из чужих чатов; /allowchat — разрешить чат\n"
-        "/photos — фото к новостям: до 4 штук (тема новости: рис, нефть, порт… + столица), /photos count 1-4, topics on|off, ai on|off, capital on|off.\n"
-        "/history photo on|off — фото из Википедии в новостях (исторические события и общее фото столицы у обычных). /history — очень крупные исторические события (кризисы, распады, конференции, теракты по эпохам): бот сам решает, случатся ли они в вашем мире; /history on|off|list|next|force ID|reset\n"
-        "/strict add|del @ник|ID (или ответом) — особые личности: усиленный фильтр НРП (проверяются все факты, NRP-пост не остаётся в базе); /strict list\n"
-        "/goldreserve Страна 800|+50|-30 — золотой запас валюты страны; /delcurrency КОД — удалить валюту\n"
-        "/autosecret [on|off] — автосекретность новостей (по умолчанию выключена: бот ничего не прячет и не удаляет)\n"
-        "/rollbackpost [@ник|ID] или «откат поста» — откатить ПОСТ игрока (удалить из фактов и отменить влияние на защиту)\n"
-        "🔹 <b>Для владельцев</b>\n"
-        "/economy start 1917 — стартовый год РП-экономики (1917–1959 — историческая база-оценка, с 1960 — World Bank)\n"
-        "/player [ID|@ник] — карточка игрока: страна, роль, факты, вердикты, НРП, операции (можно реплаем)\n"
-        "/promote ID · /demote ID — повысить игрока до админа / понизить обратно (главный владелец)\n"
-        "/clear_facts · /deltag тег · /addadmin · /deladmin (главный владелец)\n"
-        "🎖 В 🛠 админ-панели: «Игроки: инфо и роли» — там всё на кнопках.\n\n"
-        "ℹ️ /myid — узнать свой ID и ID чата/темы."
-    )
+    """Короткая стартовая страница справки."""
+    import helpdata
+    return helpdata.OVERVIEW
 
 
 async def text_stats() -> str:
@@ -264,7 +174,7 @@ def text_where_save() -> str:
     return (
         "📍 <b>ТЕМЫ ДЛЯ СБОРА</b>\n\n"
         f"📚 Факты: {f}\n🌍 Мировые: {w}\n\n"
-        "Сменить: <code>/savechat</code> или <code>/saveworld</code> в нужной теме."
+        "Сменить (разработчик): <code>/savechat</code> или <code>/saveworld</code> в нужной теме."
     )
 
 
@@ -288,31 +198,39 @@ def text_year() -> str:
 # =====================================================================
 
 def help_pages(bot_username: str = "", limit: int = 3500) -> list:
-    """Справка не влезает в одно сообщение (лимит Telegram 4096 символов) — режем по абзацам на страницы."""
-    blocks = text_help(bot_username).split("\n\n")
-    pages, cur = [], ""
-    for b in blocks:
-        if cur and len(cur) + len(b) + 2 > limit:
-            pages.append(cur)
-            cur = ""
-        cur = (cur + "\n\n" + b) if cur else b
-    if cur:
-        pages.append(cur)
-    return pages or [""]
+    """Тексты страниц справки: оглавление и разделы."""
+    import helpdata
+    return [helpdata.OVERVIEW] + [
+        f"{emoji} <b>{title.upper()}</b>\n\n{body}"
+        for _key, emoji, title, body in helpdata.SECTIONS
+    ]
 
 
 def help_view(bot_username: str = "", page: int = 0):
-    """(текст страницы, кнопки листания)."""
-    pages = help_pages(bot_username)
-    page = max(0, min(page, len(pages) - 1))
+    """(текст страницы, кнопки): 0 — оглавление, 1..N — разделы."""
+    import helpdata
+    sections = helpdata.SECTIONS
+    try:
+        page = int(page)
+    except (TypeError, ValueError):
+        page = 0
+    if page < 1 or page > len(sections):
+        btns = [InlineKeyboardButton(f"{emoji} {title}", callback_data=f"ui:hp:{i + 1}")
+                for i, (_key, emoji, title, _body) in enumerate(sections)]
+        rows = [btns[i:i + 2] for i in range(0, len(btns), 2)]
+        rows.append([InlineKeyboardButton("🏠 Меню", callback_data="ui:home")])
+        return helpdata.OVERVIEW, InlineKeyboardMarkup(rows)
+    _key, emoji, title, body = sections[page - 1]
+    text = f"{emoji} <b>{title.upper()}</b>\n\n{body}\n\n<i>{esc(C.DEVELOPER_LABEL)}</i>"
     nav = []
-    if page > 0:
-        nav.append(InlineKeyboardButton("◀️ Назад", callback_data=f"ui:hp:{page - 1}"))
-    if page < len(pages) - 1:
-        nav.append(InlineKeyboardButton("Дальше ▶️", callback_data=f"ui:hp:{page + 1}"))
-    rows = ([nav] if nav else []) + [[InlineKeyboardButton("🏠 Меню", callback_data="ui:home")]]
-    foot = f"\n\n💡 <i>Разработчик: @{esc(C.DEVELOPER_USERNAME)}</i>" if page == len(pages) - 1 else ""
-    return pages[page] + foot + (f"\n\n<i>Страница {page + 1} из {len(pages)}</i>" if len(pages) > 1 else ""), InlineKeyboardMarkup(rows)
+    if page > 1:
+        nav.append(InlineKeyboardButton("◀️ Пред.", callback_data=f"ui:hp:{page - 1}"))
+    if page < len(sections):
+        nav.append(InlineKeyboardButton("След. ▶️", callback_data=f"ui:hp:{page + 1}"))
+    rows = ([nav] if nav else [])
+    rows.append([InlineKeyboardButton("⬅️ К разделам", callback_data="ui:hp:0"),
+                 InlineKeyboardButton("🏠 Меню", callback_data="ui:home")])
+    return text, InlineKeyboardMarkup(rows)
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -322,7 +240,9 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 @staff_only
 async def menu_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await safe_reply(update.message, text_main(context.bot.username or ""), reply_markup=main_menu_keyboard())
+    themes.use_for(update.effective_user.id)
+    await safe_reply(update.message, text_main(context.bot.username or ""),
+                     reply_markup=main_menu_keyboard(update.effective_user.id))
 
 
 @staff_only
@@ -404,7 +324,7 @@ async def delfact_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await safe_reply(msg, "🗑 Запись удалена." if ok else "❌ Запись с таким id не найдена.")
 
 
-@main_owner_only
+@developer_only
 async def deltag_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg, args = update.message, context.args or []
     if not args:
@@ -438,7 +358,7 @@ async def clear_history_command(update: Update, context: ContextTypes.DEFAULT_TY
     await safe_reply(msg, "🧹 <b>История диалога очищена.</b>")
 
 
-@main_owner_only
+@developer_only
 async def clear_facts_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await safe_reply(
         update.message,
@@ -455,32 +375,55 @@ async def clear_facts_command(update: Update, context: ContextTypes.DEFAULT_TYPE
 # АДМИНЫ БОТА
 # =====================================================================
 
-def _target_user_id(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def _target_user_id(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """ID из реплая, числа или @ника (если человек уже писал факты/посты)."""
     msg = update.message
     if msg.reply_to_message and msg.reply_to_message.from_user:
         return msg.reply_to_message.from_user.id
     args = context.args or []
-    if args and args[0].lstrip("-").isdigit():
-        return int(args[0])
+    if not args:
+        return None
+    raw = args[0].lstrip("@#")
+    if raw.lstrip("-").isdigit():
+        return int(raw)
+    if raw:
+        uid = await db.arun(db.find_author_id, raw)
+        if uid:
+            return uid
+        try:                                      # если ник ещё не встречался в фактах — спросим Telegram
+            chat = await context.bot.get_chat("@" + raw)
+            if getattr(chat, "id", None):
+                return chat.id
+        except Exception:
+            pass
     return None
 
 
-@main_owner_only
+@owner_only
 async def addadmin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    uid = _target_user_id(update, context)
+    uid = await _target_user_id(update, context)
     if not uid:
-        await safe_reply(update.message, "Используй: <code>/addadmin ID</code> или реплаем на сообщение человека.")
+        await safe_reply(update.message, "Используй: <code>/addadmin @ник</code>, <code>/addadmin ID</code> "
+                                         "или реплаем на сообщение человека.")
+        return
+    if auth.is_owner(uid):
+        await safe_reply(update.message, f"ℹ️ <code>{uid}</code> — владелец/разработчик.")
         return
     n = await db.arun(auth.add_bot_admins, [uid])
     await safe_reply(update.message, f"✅ Админ добавлен: <code>{uid}</code>" if n
-                     else f"ℹ️ <code>{uid}</code> уже админ (или владелец).")
+                     else f"ℹ️ <code>{uid}</code> уже админ.")
 
 
-@main_owner_only
+@owner_only
 async def deladmin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    uid = _target_user_id(update, context)
+    uid = await _target_user_id(update, context)
     if not uid:
-        await safe_reply(update.message, "Используй: <code>/deladmin ID</code> или реплаем на сообщение.")
+        await safe_reply(update.message, "Используй: <code>/deladmin @ник</code>, <code>/deladmin ID</code> "
+                                         "или реплаем на сообщение.")
+        return
+    if auth.is_owner(uid):
+        await safe_reply(update.message, f"ℹ️ <code>{uid}</code> — владелец/разработчик. Владельцев снимает "
+                                         "только разработчик командой <code>/owner</code>.")
         return
     ok = await db.arun(auth.remove_bot_admin, uid)
     await safe_reply(update.message, f"🗑 Админ удалён: <code>{uid}</code>" if ok
@@ -489,12 +432,12 @@ async def deladmin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 @staff_only
 async def admins_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    main = ", ".join(f"<code>{i}</code>" for i in sorted(C.OWNER_IDS) if auth.is_main_owner(i)) or "—"
-    limited = ", ".join(f"<code>{i}</code>" for i in sorted(C.OWNER_IDS) if auth.is_limited_owner(i)) or "—"
+    dev = ", ".join(f"<code>{i}</code>" for i in auth.developer_ids()) or "—"
+    owners = ", ".join(f"<code>{i}</code>" for i in auth.owner_ids()) or "—"
     staff = ", ".join(f"<code>{i}</code>" for i in auth.staff_list()) or "—"
-    await safe_reply(update.message, f"👑 <b>Главный владелец:</b> {main}\n"
-                                     f"🛡 <b>Ограниченные владельцы:</b> {limited}\n"
-                                     f"🛡 <b>Админы:</b> {staff}")
+    await safe_reply(update.message, f"👥 <b>РОЛИ БОТА</b>\n\n🛠 <b>Разработчик:</b> {dev}\n"
+                                     f"👑 <b>Владелец:</b> {owners}\n🛡 <b>Админы:</b> {staff}\n\n"
+                                     f"<i>{esc(C.DEVELOPER_LABEL)}</i>")
 
 
 # =====================================================================
@@ -539,13 +482,13 @@ async def _save_target(kind: str, chat, thread_id: int, context) -> str:
             "Мировые новости с <code>#тегом</code> собираются <b>только здесь</b>.")
 
 
-@staff_only
+@developer_only
 async def savechat_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
     await safe_reply(msg, await _save_target("facts", msg.chat, thread_id_of(msg), context))
 
 
-@staff_only
+@developer_only
 async def saveworld_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
     await safe_reply(msg, await _save_target("world", msg.chat, thread_id_of(msg), context))
@@ -832,9 +775,10 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_staff(user_id):
         await edit_html(query, "❌ Доступ закрыт.")
         return
+    themes.use_for(user_id)
 
     if data == "menu_main":
-        await edit_html(query, text_main(context.bot.username or ""), main_menu_keyboard())
+        await edit_html(query, text_main(context.bot.username or ""), main_menu_keyboard(user_id))
     elif data == "menu_cancel":
         await edit_html(query, "↩️ Отменено.")
     elif data == "menu_stats":
@@ -849,6 +793,10 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "menu_year":
         await edit_html(query, text_year(), back_keyboard())
     elif data in ("menu_savechat", "menu_saveworld"):
+        if not auth.is_developer(user_id):
+            await edit_html(query, "❌ Менять темы фактов и мировых может только разработчик.",
+                            back_keyboard())
+            return
         kind = "facts" if data == "menu_savechat" else "world"
         text = await _save_target(kind, chat, thread_id_of(query.message), context)
         await edit_html(query, text, back_keyboard())
@@ -856,8 +804,8 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await db.arun(db.clear_history, chat.id, user_id)
         await edit_html(query, "🧹 <b>История диалога очищена.</b>", back_keyboard())
     elif data == "menu_clear_facts":
-        if not auth.is_main_owner(user_id):
-            await edit_html(query, "❌ Очистить всю базу может только главный владелец.", back_keyboard())
+        if not auth.is_developer(user_id):
+            await edit_html(query, "❌ Очистить всю базу может только разработчик.", back_keyboard())
             return
         await edit_html(
             query,
@@ -869,8 +817,8 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ]),
         )
     elif data == "menu_clear_facts_confirm":
-        if not auth.is_main_owner(user_id):
-            await edit_html(query, "❌ Очистить всю базу может только главный владелец.", back_keyboard())
+        if not auth.is_developer(user_id):
+            await edit_html(query, "❌ Очистить всю базу может только разработчик.", back_keyboard())
             return
         await db.arun(db.clear_all_facts)
         await db.arun(world.reset_players_and_wars)             # страны игроков и войны сбрасываются вместе с памятью

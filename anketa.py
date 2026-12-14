@@ -5,7 +5,8 @@ ANKETA.PY — анкеты игроков.
 Бот разбирает анкету (шаблон «государство» или «организация»), показывает сводку с предупреждениями
 и кнопками ✅ Одобрить / ❌ Отклонить. Подписи понимаются с номером/без, с двоеточием/тире/без него,
 в том числе «1) государство», «1)государство: Дания», «Страна — Королевство Дания»; официальные формы
-стран («Королевство Дания») сопоставляются с обычными названиями.
+стран («Королевство Дания») сопоставляются с обычными названиями, а денежные поля
+(ВВП, бюджет, капитал) понимаются в рублях/долларах/евро и пересчитываются по курсу.
 """
 import html
 import json
@@ -22,7 +23,7 @@ import persons
 import players
 import world
 import worldbank as wb
-from auth import is_owner, is_staff
+from auth import is_staff
 from textutils import esc
 from rptime import get_rp_datetime
 from tg import edit_html, safe_reply
@@ -45,6 +46,7 @@ COUNTRY_FIELDS = [
     ("ideology",  "Идеология",           ("идеолог",)),
     ("healthcare", "Медицина (% ВВП)",    ("медицин", "здравоохран")),
     ("education", "Образование (% ВВП)",  ("образован",)),
+    ("transport", "Транспорт (% ВВП)",    ("транспорт", "инфраструктур")),
     ("military_pct", "Военные расходы (% ВВП)", ("военные расходы", "военный бюджет", "оборонные расходы", "расходы на оборону", "оборон")),
     ("conscription", "Военнообязанность", ("военнообяз", "призыв", "воинская обязан", "срочн")),
     ("gdp",       "ВВП",                 ("ввп",)),
@@ -88,8 +90,8 @@ _YUZ = re.compile(r"\bюз", re.I)
 _EMPTY = {"", "-", "—", "–", "?", "…", "..."}
 _ORDER = {"country": ["name", "flag", "president", "vice_president", "pm", "capital", "ideology",
 
-                      "gdp", "gdp_pc", "budget", "military_pct", "healthcare", "education", "conscription",
-                      "nukes", "pop", "army", "reserve", "continent", "yuz"],
+                      "gdp", "gdp_pc", "budget", "military_pct", "healthcare", "education", "transport",
+                      "conscription", "nukes", "pop", "army", "reserve", "continent", "yuz"],
           "org": ["name", "flag", "leader", "hq", "type", "structure", "size", "functions", "methods",
                   "budget", "enemies", "yuz"],
           "person": ["name", "age", "citizen", "role", "bio", "capital", "ties", "goals", "yuz"]}
@@ -113,7 +115,9 @@ _EXTRA_LABELS = {
         "идеология": "ideology", "политический строй": "ideology", "политический режим": "ideology",
         "форма правления": "ideology", "строй": "ideology", "режим": "ideology",
         "медицина": "healthcare", "здравоохранение": "healthcare",
-        "образование": "education", "военные расходы": "military_pct", "военный бюджет": "military_pct",
+        "образование": "education", "транспорт": "transport", "транспорт (% ввп)": "transport",
+        "транспортная инфраструктура": "transport", "инфраструктура": "transport",
+        "военные расходы": "military_pct", "военный бюджет": "military_pct",
         "оборонные расходы": "military_pct", "расходы на оборону": "military_pct", "оборона": "military_pct",
         "военнообязанность": "conscription", "призыв": "conscription", "воинская обязанность": "conscription",
         "ввп": "gdp", "валовой внутренний продукт": "gdp",
@@ -340,28 +344,44 @@ def _kind_of_label(label: str):
 
 
 def _run(lines, table):
-    out, cur, name_label = {}, None, ""
+    out, cur, cur_cur, name_label = {}, None, "", ""
     for raw in lines:
         parsed = _parse_line(raw, table)
         if parsed:
             key, val, label = parsed
+            try:
+                lcur = anketacheck.currency_of(label) or ""
+            except Exception:
+                lcur = ""
+            if val and lcur:
+                try:
+                    if not anketacheck.currency_of(val):
+                        val = f"{val} {lcur}"          # «ВВП в рублях: 100 млрд» → валюта не теряется
+                except Exception:
+                    pass
             if key == "name" and not name_label:
                 name_label = label
             if key not in out:
                 out[key] = val
-                cur = key
+                cur, cur_cur = key, lcur
             elif not out.get(key) and val:
                 out[key] = val
-                cur = key
+                cur, cur_cur = key, lcur
             else:
-                cur = None
+                cur, cur_cur = None, ""
             continue
         if cur:
             if _NEW_ITEM.match(raw) and (":" in raw or "：" in raw):
-                cur = None                                  # это новый неизвестный пункт, не продолжение
+                cur, cur_cur = None, ""                          # это новый неизвестный пункт, не продолжение
                 continue
             val = _clean_value(raw)
             if val:
+                if cur_cur:
+                    try:
+                        if not anketacheck.currency_of(val):
+                            val = f"{val} {cur_cur}"
+                    except Exception:
+                        pass
                 out[cur] = (out[cur] + " " + val).strip()    # продолжение значения на след. строках
     return out, name_label
 
@@ -665,7 +685,7 @@ def _apply(entry: dict, as_new: bool):
         label = ISO_RU.get(code, pl["label"])
     elif kind == "person":
         found = _find_country_code(f.get("citizen", ""))
-        cap = anketacheck.parse_number(f.get("capital")) if f.get("capital") else None
+        cap = anketacheck.money_usd(f.get("capital")) if f.get("capital") else None
         code, err = persons.register(pl["label"], f.get("role", ""), found or "", entry["uid"], capital=cap,
                                      bio=f.get("bio", ""), extra={"goals": f.get("goals", ""), "ties": f.get("ties", ""), "age": f.get("age", "")})
         if err:
@@ -742,6 +762,13 @@ def render_card(code: str):
     for key, label, _ in _fields(prof["kind"]):
         v = prof["f"].get(key)
         if v and key not in ("name", "yuz") and _filled(v):
+            if key in ("gdp", "gdp_pc", "budget", "capital"):
+                try:
+                    usd, info = anketacheck.parse_money(v)
+                    if usd is not None and info.get("converted"):
+                        v = f"{v} (≈${anketacheck.fmt(usd)})"
+                except Exception:
+                    pass
             lines.append(f"• <b>{label}:</b> {esc(v)}")
     return "\n".join(lines), prof.get("flag_photo", "")
 

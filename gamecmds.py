@@ -20,7 +20,7 @@ import ops
 import spy
 import ui
 import world
-from auth import is_staff
+from auth import is_developer, is_owner, is_staff
 from commands import staff_only
 from events import ALIASES, create_event
 from handlers import world_target
@@ -32,6 +32,15 @@ log = logging.getLogger(__name__)
 _op_cd = Cooldown()
 _act_cd = Cooldown()
 _intel_cd = Cooldown()
+ATTACK_USAGE_KEYS = ("attack", "terror", "op")
+
+
+async def _attack_used(user_id: int, today: str) -> int:
+    """Сколько терактов/покушений уже было сегодня (общий счётчик + старые ключи)."""
+    total = 0
+    for key in ATTACK_USAGE_KEYS:
+        total += await db.arun(db.get_usage, user_id, today, key)
+    return total
 
 OP_USAGE = ("Используй: <code>/op президент США 100к от Франции</code>\n"
             "должность цели · страна цели · бюджет · «от» страна-заказчик\n"
@@ -258,7 +267,7 @@ async def event_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     kind = next((v for k, v in ALIASES.items() if k in text), None)
     isos = find_countries(text)
     if not world_target()[0]:
-        await safe_reply(msg, "❌ Сначала задай тему мировых новостей: <code>/saveworld</code> в нужной теме.")
+        await safe_reply(msg, "❌ Сначала разработчик должен задать тему мировых новостей: <code>/saveworld</code> в нужной теме.")
         return
     status = await safe_reply(msg, "⏳ <i>Генерирую событие…</i>")
     r = await create_event(context.bot, kind, isos)
@@ -358,22 +367,26 @@ async def order_from_text(update: Update, context: ContextTypes.DEFAULT_TYPE, mo
         return
     terror = mode == "terror"
     if terror and not world_target()[0]:
-        await safe_reply(msg, "❌ Тема мировых новостей не задана (админ: <code>/saveworld</code> в нужной теме).")
+        await safe_reply(msg, "❌ Тема мировых новостей не задана (разработчик: <code>/saveworld</code> в нужной теме).")
         return
+    no_limit = is_developer(user.id)
     staff = is_staff(user.id)
-    cd, limit, kind = ((C.TERROR_COOLDOWN_STAFF if staff else C.TERROR_COOLDOWN_PLAYER,
-                        C.TERROR_LIMIT_STAFF if staff else C.TERROR_LIMIT_PLAYER, "terror") if terror else
-                       (C.OP_COOLDOWN_STAFF if staff else C.OP_COOLDOWN_PLAYER,
-                        C.OP_LIMIT_STAFF if staff else C.OP_LIMIT_PLAYER, "op"))
-    wait = _op_cd.hit((user.id, kind), cd)
-    if wait:
-        await safe_reply(msg, f"⏳ Агенты ещё не вернулись. Подожди {int(wait) // 60 + 1} мин.")
-        return
+    kind = "terror" if terror else "op"
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    if await db.arun(db.get_usage, user.id, today, kind) >= limit:
-        _op_cd.reset((user.id, kind))
-        await safe_reply(msg, f"⏳ Лимит на сегодня исчерпан ({limit}/{limit}).")
-        return
+    if not no_limit:
+        cd = (C.TERROR_COOLDOWN_STAFF if staff else C.TERROR_COOLDOWN_PLAYER) if terror \
+            else (C.OP_COOLDOWN_STAFF if staff else C.OP_COOLDOWN_PLAYER)
+        wait = _op_cd.hit((user.id, kind), cd)
+        if wait:
+            await safe_reply(msg, f"⏳ Агенты ещё не вернулись. Подожди {int(wait) // 60 + 1} мин.")
+            return
+        limit = C.ATTACK_LIMIT_DAILY
+        used = await _attack_used(user.id, today)
+        if limit and used >= limit:
+            _op_cd.reset((user.id, kind))
+            await safe_reply(msg, f"⏳ Лимит терактов и покушений на сегодня исчерпан ({used}/{limit}).\n"
+                                  "<i>Он общий для /terror и /op. Лимит не ставится только разработчику.</i>")
+            return
 
     status = await safe_reply(msg, "🕵️ <i>ГМ изучает план…</i>")
     try:
@@ -393,7 +406,8 @@ async def order_from_text(update: Update, context: ContextTypes.DEFAULT_TYPE, mo
             await status.delete()
         except Exception:
             pass
-    await db.arun(db.inc_usage, user.id, today, kind)
+    if not no_limit:
+        await db.arun(db.inc_usage, user.id, today, "attack")
 
     if msg.chat.type == "private":
         await safe_reply(msg, report)
@@ -540,7 +554,7 @@ async def rollback_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 @staff_only
 async def strict_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """/strict add|del @ник|ID (или ответом) — особые личности с усиленным фильтром НРП; /strict list — список."""
-    from auth import is_main_owner, is_owner, set_strict, strict_ids
+    from auth import is_owner, set_strict, strict_ids
     msg = update.effective_message
     args = context.args or []
     sub = args[0].lower() if args else "list"
@@ -561,8 +575,8 @@ async def strict_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not target:
         await safe_reply(msg, "❌ Не нашёл игрока. Укажи ID, @ник (он должен был писать посты) или ответь на его сообщение.")
         return
-    if is_owner(target) and not is_main_owner(update.effective_user.id):
-        await safe_reply(msg, "⛔ Владельцу фильтр НРП может менять только главный владелец.")
+    if is_owner(target):
+        await safe_reply(msg, "⛔ Владельцу/разработчику фильтр НРП не меняется.")
         return
     on = sub in ("add", "добавить")
     changed = await db.arun(set_strict, target, on)
@@ -749,7 +763,7 @@ async def agents_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def newsidea_from_text(update: Update, context: ContextTypes.DEFAULT_TYPE, idea: str):
     msg = update.effective_message
     if not world_target()[0]:
-        await safe_reply(msg, "❌ Тема мировых новостей не задана: открой нужную тему и нажми «🌍 Эта тема = мировые» (/saveworld).")
+        await safe_reply(msg, "❌ Тема мировых новостей не задана: разработчик должен открыть нужную тему и нажать «🌍 Эта тема = мировые» (/saveworld).")
         return
     status = await safe_reply(msg, "💡 <i>Оформляю идею в новость…</i>")
     from events import create_event

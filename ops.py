@@ -17,6 +17,7 @@ import re
 import config as C
 import database as db
 import world
+from auth import owner_all_ids
 from events import (
     EVENTS, SYSTEM_PROMPT, format_event, generate_text, play_countries, publish, schedule_followup, split_headline,
 )
@@ -223,7 +224,7 @@ async def execute_op(bot, user, op: dict, chat_id: int, thread_id: int = 0):
         f"{icon} <b>Итог: {OUTCOME_RU[res['outcome']]}</b>\n{reveal_ru}"
     )
     gm = report.replace("ОТЧЁТ ОБ ОПЕРАЦИИ", f"ЖУРНАЛ ГМ · от {esc(user.first_name or user.id)}")
-    for owner in C.OWNER_IDS:
+    for owner in owner_all_ids():
         try:
             await bot.send_message(owner, gm, parse_mode="HTML")
         except Exception:
@@ -352,7 +353,7 @@ async def execute_terror(bot, user, op: dict, category: str):
         + ("📢 Новость опубликована в мировых." if posted else "⚠️ Тема мировых не доступна — новость не опубликована.")
     )
     gm = report.replace("ОТЧЁТ · ТЕРАКТ", f"ЖУРНАЛ ГМ · теракт от {esc(user.first_name or user.id)}")
-    for owner in C.OWNER_IDS:
+    for owner in owner_all_ids():
         try:
             await bot.send_message(owner, gm, parse_mode="HTML")
         except Exception:

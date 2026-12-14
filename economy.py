@@ -175,6 +175,14 @@ async def _build_snapshot(year: int) -> dict:
         prof = profile_values()
     except Exception:
         prof = {}
+    spending_map = {}
+    try:                                                   # доли ВВП на медицину/образование/транспорт из анкет
+        for _iso, _rec in (world._load("profiles", {}) or {}).items():
+            if isinstance(_rec, dict) and _rec.get("kind") == "country":
+                _f = _rec.get("f") or {}
+                spending_map[_iso] = {k: society.spending_from_fields(_f, k) for k in society.SPENDING}
+    except Exception:
+        log.exception("Не удалось прочитать расходы ВВП из анкет")
     ann = world.annexed_map() if is_current else {}
     annexed_owners = {}
     for loser, winner in (ann or {}).items():
@@ -258,7 +266,7 @@ async def _build_snapshot(year: int) -> dict:
                 iso, year, base_year, is_current, gdp0, pop0, army0, milex0, debt_ratio,
                 events_by.get(iso, []), hist["actions"].get(iso), hist["losses"].get(iso),
                 hist["states"].get(iso), war_count.get(iso, 0), war_army.get(iso),
-                tension.get(iso, 0.0), res_state, soc_state,
+                tension.get(iso, 0.0), res_state, soc_state, spending_map.get(iso),
             )
             row["annexed"] = sorted(annexed_owners.get(iso, []))
             row["forecast"] = forecast
@@ -271,7 +279,8 @@ async def _build_snapshot(year: int) -> dict:
 
 
 def _country_row(iso, year, base_year, is_current, gdp0, pop0, army0, milex0, debt_ratio,
-                 events, act, loss, state, war_count, war_force, tension, res_state=None, soc_state=None) -> dict:
+                 events, act, loss, state, war_count, war_force, tension, res_state=None, soc_state=None,
+                 spending=None) -> dict:
     gdp0, pop0, army0 = float(gdp0 or 0), float(pop0 or 0), float(army0 or 0)
     years = max(0, year - base_year)
     ev_years, event_g, event_p, event_a = {}, 1.0, 1.0, 1.0
@@ -298,6 +307,15 @@ def _country_row(iso, year, base_year, is_current, gdp0, pop0, army0, milex0, de
     tension = float(tension or 0)
     tension_g = 1 - _clip(tension / 100 * 0.12, 0, 0.12) if is_current else 1.0
     cur_g = action_g * war_g * state_g * tension_g
+    spend = spending or {}
+    sp_health = _clip(float(spend.get("healthcare", 5.0)), 0.0, 30.0)
+    sp_edu = _clip(float(spend.get("education", 4.0)), 0.0, 30.0)
+    sp_trans = _clip(float(spend.get("transport", 3.0)), 0.0, 30.0)
+    social_rate = _clip(0.07 + (sp_health + sp_edu + sp_trans) / 100.0, 0.07, 0.45) if is_current else 0.19
+    if is_current:                                           # вложения в людей и инфраструктуру дают небольшой импульс росту
+        social_g = _clip(1.0 + (sp_health - 5.0) * 0.0015 + (sp_edu - 4.0) * 0.002 + (sp_trans - 3.0) * 0.001,
+                         0.95, 1.07)
+        cur_g *= social_g
 
     def final_growth(base: float, rate: float, step: int) -> float:
         if not base:
@@ -332,7 +350,7 @@ def _country_row(iso, year, base_year, is_current, gdp0, pop0, army0, milex0, de
     debt = ref_gdp * (_clip(debt_ratio, 0.0, 300.0) if debt_ratio > 0 else 35.0) / 100.0 if ref_gdp else 0.0
     revenue = expenses = interest = military = budget = 0.0
     if (gdp0 or res_bonus) and gdp_final:
-        tax, social_rate, other_rate = 0.26, 0.19, 0.03
+        tax, other_rate = 0.26, 0.03
         milex_ratio = _clip((milex0 / gdp0) if milex0 and gdp0 else 0.025, 0.002, 0.15)
         cum_gdp = 1.0
         for y in range(base_year + 1, year + 1) if years else (year,):
@@ -367,6 +385,8 @@ def _country_row(iso, year, base_year, is_current, gdp0, pop0, army0, milex0, de
         "mobilized": (pop_final * mob) if mob else 0.0,
         "event_mult": _clip(event_g, 0.25, 4.0), "action_mult": action_g, "war_mult": war_g,
         "war_count": war_count or 0, "stability": stability, "tension": tension,
+        "spending": {"healthcare": sp_health, "education": sp_edu, "transport": sp_trans},
+        "social_rate": social_rate,
         "base_year": base_year, "year": year, "source": "rp",
     }
 

@@ -55,6 +55,125 @@ POLICIES = {
 }
 DEFAULT_POLICIES = {"conscription": "volunteer", "economy": "civil", "order": "free", "press": "free"}
 
+# Идеологии и доли ВВП, которые игрок может менять кнопками в /mycountry.
+IDEOLOGIES = (
+    ("Либеральная демократия", "Свобода, рынок и права человека."),
+    ("Социал-демократия", "Социальные гарантии и смешанная экономика."),
+    ("Консерватизм", "Традиции, порядок и стабильность."),
+    ("Национализм", "Интересы нации и сильное государство."),
+    ("Коммунизм", "Общественная собственность и плановая экономика."),
+    ("Социализм", "Социальная справедливость и госсектор."),
+    ("Монархизм", "Власть монарха и преемственность."),
+    ("Авторитаризм", "Сильная власть и управляемая политика."),
+    ("Военная диктатура", "Власть военных и жёсткий порядок."),
+    ("Теократия", "Религиозные нормы в основе власти."),
+    ("Либертарианство", "Минимальное государство и максимум свободы."),
+    ("Экологизм", "Экология и устойчивое развитие."),
+)
+# ключ профиля: (подпись, значение по умолчанию в % ВВП)
+SPENDING = {
+    "healthcare": ("🏥 Медицина", 5.0),
+    "education": ("🎓 Образование", 4.0),
+    "transport": ("🚚 Транспорт", 3.0),
+}
+SPENDING_MIN, SPENDING_MAX = 0.0, 30.0
+
+
+def profile_fields(iso: str) -> dict:
+    """Поля анкеты страны (для идеологии и долей ВВП)."""
+    prof = world._load("profiles", {}).get(iso) or {}
+    if isinstance(prof, dict) and prof.get("kind") == "country":
+        f = prof.get("f")
+        return dict(f) if isinstance(f, dict) else {}
+    return {}
+
+
+def profile_editable(iso: str) -> bool:
+    """Можно ли менять анкету страны (не организацию/персонажа)."""
+    prof = world._load("profiles", {}).get(iso) or {}
+    return not isinstance(prof, dict) or not prof.get("kind") or prof.get("kind") == "country"
+
+
+def _pct_value(raw, default: float) -> float:
+    m = re.search(r"(\d+(?:[.,]\d+)?)", str(raw or ""))
+    if not m:
+        return float(default)
+    try:
+        return max(SPENDING_MIN, min(SPENDING_MAX, float(m.group(1).replace(",", "."))))
+    except ValueError:
+        return float(default)
+
+
+def spending_from_fields(fields: dict, key: str) -> float:
+    default = float((SPENDING.get(key) or ("", 0.0))[1])
+    return _pct_value((fields or {}).get(key), default)
+
+
+def spending_pct(iso: str, key: str) -> float:
+    return spending_from_fields(profile_fields(iso), key)
+
+
+def set_profile_field(iso: str, key: str, value: str):
+    """Записать поле анкеты страны в settings.profiles. Вызывать через db.arun."""
+    if not profile_editable(iso):
+        return None
+    profiles = world._load("profiles", {})
+    if not isinstance(profiles, dict):
+        profiles = {}
+    rec = profiles.get(iso)
+    if not isinstance(rec, dict):
+        rec = {"kind": "country", "f": {}, "flag_photo": "", "ts": int(time.time())}
+    else:
+        rec = dict(rec)
+        rec["f"] = dict(rec.get("f") or {})
+    rec["kind"] = "country"
+    rec["f"][key] = str(value)
+    rec["ts"] = int(time.time())
+    profiles[iso] = rec
+    db.set_setting("profiles", json.dumps(profiles, ensure_ascii=False))
+    try:
+        import economy
+        economy.invalidate()
+    except Exception:
+        pass
+    return rec["f"][key]
+
+
+def set_spending(iso: str, key: str, value: float):
+    """Установить долю ВВП на отрасль (0–30%). Возвращает новое значение или None."""
+    if key not in SPENDING:
+        return None
+    try:
+        val = float(value)
+    except (TypeError, ValueError):
+        return None
+    val = round(max(SPENDING_MIN, min(SPENDING_MAX, val)), 1)
+    txt = f"{val:g}%"
+    if set_profile_field(iso, key, txt) is None:
+        return None
+    return val
+
+
+def adjust_spending(iso: str, key: str, delta: float):
+    """Изменить долю ВВП на отрасль на delta процентных пунктов."""
+    if key not in SPENDING:
+        return None
+    return set_spending(iso, key, spending_pct(iso, key) + float(delta or 0))
+
+
+def set_ideology(iso: str, name: str):
+    name = re.sub(r"\s+", " ", str(name or "")).strip()[:80]
+    return set_profile_field(iso, "ideology", name) if name else None
+
+
+def ideology_options(iso: str):
+    """Список идеологий для кнопок; если у страны своя — показываем её первой."""
+    opts = list(IDEOLOGIES)
+    current = str(profile_fields(iso).get("ideology") or "").strip()
+    if current and current not in {x[0] for x in opts}:
+        opts.insert(0, (current, "Текущая идеология страны."))
+    return opts
+
 
 
 def load() -> dict:

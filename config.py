@@ -2,7 +2,9 @@
 CONFIG.PY — настройки РП-бота.
 Все секреты берутся ТОЛЬКО из переменных окружения (см. .env.example).
 Имена переменных окружения те же, что были раньше (BOT_TOKEN, GROQ_KEY_1..3,
-TURSO_URL, TURSO_KEY, OLLAMA_KEY, GEMINI_KEY, ...), так что настройки на Render менять не нужно.
+TURSO_URL, TURSO_KEY, OLLAMA_KEY, GEMINI_KEY, ...).
+Роли: разработчик закреплён в коде (7184396483), владельцы и админы назначаются
+вручную в боте (/owner, /addadmin) и хранятся в БД — ID в окружении не нужны.
 """
 
 import os
@@ -32,35 +34,24 @@ def _csv(name: str, default) -> list:
 # === TELEGRAM ===
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 
-# === ВЛАДЕЛЬЦЫ (роли: главный / ограниченный). Лучше задать через переменные окружения. ===
-NEW_ADMIN_ID = 7184396483
-REMOVED_ADMIN_IDS = frozenset({8283458488})            # снят с админов: не владелец и не админ, даже если остался в переменных окружения или базе
-ADMIN_ID = _int("ADMIN_ID", NEW_ADMIN_ID)
-if ADMIN_ID in REMOVED_ADMIN_IDS:
-    ADMIN_ID = NEW_ADMIN_ID
-RP_OWNER_ID = _int("RP_OWNER_ID", 7598252516)
-def _ids(name: str) -> set:
-    out = set()
-    for x in (os.getenv(name) or "").replace(";", ",").split(","):
-        try:
-            out.add(int(x.strip()))
-        except ValueError:
-            pass
-    return out
+# === РОЛИ ===
+# Разработчик закреплён в коде — Cakemogus (7184396483), полный доступ везде.
+# Владельцы и админы назначаются вручную в боте (/owner, /addadmin) и хранятся в БД.
+DEVELOPER_ID = 7184396483
+DEVELOPER_IDS = frozenset({DEVELOPER_ID})
+DEVELOPER_USERNAME = (os.getenv("DEVELOPER_USERNAME", "cakemogus").lstrip("@") or "cakemogus")
+# Отображаемая подпись разработчика: без @, чтобы не создавать упоминание/пинг в Telegram.
+_DEV_DISPLAY = DEVELOPER_USERNAME[:1].upper() + DEVELOPER_USERNAME[1:]
+DEVELOPER_LABEL = f"разраб {_DEV_DISPLAY}"
 
-
-# Главный владелец: панель разработчика, управление админами, сброс мира и кик игроков.
-MAIN_OWNER_ID = _int("MAIN_OWNER_ID", NEW_ADMIN_ID)
-# EXTRA_OWNER_IDS — ещё владельцы через запятую (например, ваш ID), без замены ADMIN_ID/RP_OWNER_ID
-OWNER_IDS = frozenset(({i for i in (ADMIN_ID, RP_OWNER_ID, NEW_ADMIN_ID, MAIN_OWNER_ID) if i}
-                       | _ids("EXTRA_OWNER_IDS")) - REMOVED_ADMIN_IDS)
-# Владельцы с ограниченными правами: без панели разработчика, без управления админами и без кика игроков.
-# По умолчанию ограничен RP_OWNER_ID (7598252516). Дополнить можно через LIMITED_OWNER_IDS=ID1,ID2.
-LIMITED_OWNER_IDS = frozenset(
-    ((({RP_OWNER_ID} if RP_OWNER_ID else set()) | _ids("LIMITED_OWNER_IDS")) - {MAIN_OWNER_ID}) & OWNER_IDS
-)
-RP_OWNER_USERNAME = os.getenv("RP_OWNER_USERNAME", "").lstrip("@")
-DEVELOPER_USERNAME = os.getenv("DEVELOPER_USERNAME", "cakemogus").lstrip("@")
+# Пожертвование разработчику: TON-адрес и ссылка для кнопки в главном меню.
+DONATION_TON_ADDRESS = os.getenv(
+    "DONATION_TON_ADDRESS", "UQBUP-D_-ptuGjSqhns1dkyi-B8ZhNo_NFWEnmFT_8tPB9sj"
+).strip()
+DONATION_URL = os.getenv(
+    "DONATION_URL",
+    f"https://app.tonkeeper.com/transfer/{DONATION_TON_ADDRESS}" if DONATION_TON_ADDRESS else "",
+).strip()
 
 # Чат для сбора фактов (запасной вариант, если не сохранён через /savechat)
 FACTS_CHAT_ID = _int("FACTS_CHAT_ID", 0)
@@ -91,8 +82,11 @@ GEMINI_WAR_KEYS = [k.strip() for v in (os.getenv("GEMINI_WAR_KEY", ""), os.geten
                    for k in v.split(",") if k.strip()]
 GEMINI_WAR_KEY = GEMINI_WAR_KEYS[0] if GEMINI_WAR_KEYS else None
 GEMINI_WAR_MODEL = os.getenv("GEMINI_WAR_MODEL", "gemini-4-hydrogen")
-GEMINI_WAR_TIMEOUT = int(os.getenv("GEMINI_WAR_TIMEOUT", "240"))   # сколько секунд ждать ответ по войне (модель думает долго)
+GEMINI_WAR_TIMEOUT = _float("GEMINI_WAR_TIMEOUT", 60.0)   # максимум на один запрос военной Gemini (общий лимит ниже)
 GEMINI_WAR_THINKING = os.getenv("GEMINI_WAR_THINKING", "")   # low | medium | high | xhigh; пусто — по умолчанию модели
+# Вердикт по войне не должен ждать нейросеть минутами: общий дедлайн и фора военной модели до запуска запасной цепочки.
+WAR_LLM_TIMEOUT = max(20.0, min(120.0, _float("WAR_LLM_TIMEOUT", 90.0)))   # максимум ожидания ответа ИИ на вердикт войны (сек)
+WAR_FAST_GRACE = max(0.0, min(30.0, _float("WAR_FAST_GRACE", 10.0)))     # сколько ждать военную Gemini, прежде чем подключить быструю запасную
 
 # === OLLAMA (веб-поиск) ===
 OLLAMA_KEY = os.getenv("OLLAMA_KEY")
@@ -136,10 +130,13 @@ ACTION_COOLDOWN_STAFF = _float("ACTION_COOLDOWN_STAFF", 10.0)
 ACTION_LIMIT_PLAYER = _int("ACTION_LIMIT_PLAYER", 8)     # принятых действий в сутки
 ACTION_LIMIT_STAFF = _int("ACTION_LIMIT_STAFF", 50)
 
-# === ТЕРАКТЫ (/terror, только в личке) ===
+# === ТЕРАКТЫ И ПОКУШЕНИЯ (/terror, /op) ===
+# Общий суточный лимит на /terror и /op (включая военные удары/диверсии в этих заказах).
+# Для владельца и разработчика лимит не действует.
+ATTACK_LIMIT_DAILY = _int("ATTACK_LIMIT_DAILY", 3)
 TERROR_COOLDOWN_PLAYER = _float("TERROR_COOLDOWN_PLAYER", 1800.0)
 TERROR_COOLDOWN_STAFF = _float("TERROR_COOLDOWN_STAFF", 60.0)
-TERROR_LIMIT_PLAYER = _int("TERROR_LIMIT_PLAYER", 1)     # заказов в сутки
+TERROR_LIMIT_PLAYER = _int("TERROR_LIMIT_PLAYER", 1)     # старые отдельные лимиты (для совместимости)
 TERROR_LIMIT_STAFF = _int("TERROR_LIMIT_STAFF", 10)
 
 # === ШПИОНАЖ (/spy, только в личке) ===

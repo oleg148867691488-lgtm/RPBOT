@@ -22,6 +22,7 @@ from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as M
 import database as db
 import economy
 import geo
+import projects
 import statebudget
 import world
 from rptime import get_rp_datetime
@@ -36,6 +37,8 @@ PROJECT_COST = 350_000_000.0
 PROJECT_HOURS = 8.0
 CODE_TTL = 15 * 60
 THREAT_TTL = 24 * 3600
+NUCLEAR_MIN_YEAR = 1942          # раньше цепной реакции и практической ядерной программы ещё нет
+URANIUM_IMPORT_COST = 60_000_000.0   # закупка уранового сырья, если своей добычи нет
 
 # известные ядерные державы: у них вкладка есть сразу, проект заново не начинается
 KNOWN = {"USA", "RUS", "GBR", "FRA", "CHN", "IND", "PAK", "PRK", "ISR"}
@@ -317,8 +320,55 @@ def targets(iso: str) -> list:
     return out[:8]
 
 
+def tech_status():
+    """(можно_ли_начинать, год_РП, причина_отказа)."""
+    try:
+        year = int(get_rp_datetime().get("year") or 2026)
+    except Exception:
+        year = 2026
+    if year < NUCLEAR_MIN_YEAR:
+        return False, year, (
+            f"В {year} году ядерной программы ещё не может быть: цепная реакция и технологии "
+            f"для неё появятся только к {NUCLEAR_MIN_YEAR} году РП."
+        )
+    return True, year, ""
+
+
+def uranium_supply(iso: str) -> dict:
+    """Есть ли у страны уран: своя добыча или закупка на мировом рынке."""
+    share = 0.0
+    try:
+        import resources
+        share = float(resources.shares_of(iso).get("uranium", 0.0))
+        for proj in resources.projects_for(iso):
+            if str(proj.get("asset") or "") == "uranium":
+                share = max(share, 0.01)                 # своё месторождение уже строят/есть
+                break
+    except Exception:
+        share = 0.0
+    if share > 0:
+        return {"domestic": True, "share": share, "cost": 0.0,
+                "source": f"своя добыча ({share * 100:.1f}% мира)"}
+    return {"domestic": False, "share": 0.0, "cost": URANIUM_IMPORT_COST,
+            "source": "закупка на мировом рынке"}
+
+
+async def project_price(iso: str, mult: float = 1.0) -> dict:
+    """Динамическая цена «Манхэттена» для страны (ВВП, опыт, риск) + уран."""
+    price = await projects.country_price(iso, PROJECT_COST * float(mult), "nuclear")
+    supply = uranium_supply(iso)
+    price["project_cost"] = price["cost"]
+    price["uranium"] = supply
+    if supply["cost"]:
+        price["cost"] = int(round((price["cost"] + supply["cost"]) / 100_000.0) * 100_000)
+    return price
+
+
 async def start(iso: str, site: str):
     """Начать Манхэттен. Возвращает (ok, текст)."""
+    ready, _year, why = tech_status()
+    if not ready:
+        return False, why
     st = await db.arun(refresh, iso)
     if st.get("project"):
         return False, "У страны уже есть ядерная программа — повторно проект не начинается."
@@ -331,7 +381,8 @@ async def start(iso: str, site: str):
     if site not in SITES:
         return False, "Выбери полигон для будущих испытаний."
     labels = SITES[site]
-    cost = PROJECT_COST * labels[1]
+    price = await project_price(iso, labels[1])
+    cost = price["cost"]
     ok, _iso, _tr, err = await statebudget.pay_iso(iso, cost)
     if not ok:
         return False, (err or "В бюджете страны недостаточно средств.") + \
@@ -343,12 +394,16 @@ async def start(iso: str, site: str):
             pass
     st["project"] = {"status": "active", "started": time.time(),
                      "finish": time.time() + PROJECT_HOURS * 3600,
-                     "site": site, "cost": cost, "hours": PROJECT_HOURS}
+                     "site": site, "cost": cost, "hours": PROJECT_HOURS,
+                     "uranium": price.get("uranium") or {}}
     st["site"] = site
     _write(iso, st)
+    uran_note = ("\n☢️ Уран: " + esc((price.get("uranium") or {}).get("source") or "—") +
+                 (f" (+{statebudget.usd(price['uranium']['cost'])} в стоимости)" if (price.get("uranium") or {}).get("cost") else ""))
     return True, (f"☢️ <b>Проект «Манхэттен» запущен</b>\n"
                   f"Полигон: <b>{esc(labels[0])}</b> · {esc(labels[2])}\n"
-                  f"Стоимость: <b>{statebudget.usd(cost)}</b> · срок ~{PROJECT_HOURS:.0f} реальных часов.\n"
+                  f"Стоимость: <b>{statebudget.usd(cost)}</b> · срок ~{PROJECT_HOURS:.0f} реальных часов."
+                  + uran_note + "\n"
                   "После завершения откроется «Ядерная сила».")
 
 
@@ -962,19 +1017,34 @@ async def experimental_view(iso: str):
              "<i>Кроме «Манхэттена» доступны сухопутный крейсер, атомные подлодки, "
              "авианосец и другие проекты.</i>", ""]
     if not p:
+        ready, year, why = tech_status()
+        price = await project_price(iso)
+        supply = price.get("uranium") or {}
         lines += [
             "☢️ <b>Проект «Манхэттен»</b>",
             "Создание собственной ядерной программы. Открывает вкладку «Ядерная сила», "
             "где можно заказать заряд любой мощности (0,1–10 000 Мт), выбрать носитель "
             "с нужной дальностью, ударить по городу или АЭС и увидеть осадки на карте.",
             "",
-            f"💰 Стоимость: <b>{statebudget.usd(PROJECT_COST)}</b>",
+            f"💰 Стоимость для <b>{esc(_name(iso))}</b>: <b>{statebudget.usd(price['cost'])}</b>",
+            f"<i>Базовая: {statebudget.usd(PROJECT_COST)} · ВВП ×{price['gdp_factor']:.2f} · "
+            f"опыт {price['exp']}/5 · риск +{price['risk'] * 100:.0f}%</i>",
+            f"☢️ Уран: {esc(supply.get('source') or '—')}" +
+            (f" · закупка +{statebudget.usd(supply['cost'])}" if supply.get("cost") else ""),
             f"⏳ Срок: <b>{PROJECT_HOURS:.0f} реальных часов</b>",
             "📍 Полигон нужно выбрать до начала. Испытание в столице возможно, но принесёт "
             "убытки и санкции.",
             "",
-            "<i>Проект нельзя начать повторно, если программа уже есть.</i>",
         ]
+        if not ready:
+            lines += [f"🚫 <b>Недоступно:</b> {esc(why)}",
+                      "<i>Технологии и уран — обязательные условия ядерной программы.</i>"]
+            return "\n".join(lines), M([[B("📚 Другие эксперименты", callback_data="exp:home")],
+                                        [B("🔄 Обновить", callback_data="nuc:exp")],
+                                        [B("🏠 Меню", callback_data="ui:home")]])
+        if supply.get("cost"):
+            lines.append("<i>Своего урана нет — в стоимость включена закупка сырья на рынке.</i>")
+        lines.append("<i>Проект нельзя начать повторно, если программа уже есть.</i>")
         return "\n".join(lines), M([[B("☢️ Начать «Манхэттен»", callback_data="nuc:startmenu")],
                                     [B("📚 Другие эксперименты", callback_data="exp:home")],
                                     [B("🔄 Обновить", callback_data="nuc:exp")],
@@ -997,10 +1067,24 @@ async def startmenu_view(iso: str):
     st = await db.arun(refresh, iso)
     if st.get("project"):
         return await experimental_view(iso)
+    ready, _year, why = tech_status()
+    if not ready:
+        return (f"☢️ <b>МАНХЭТТЕН</b>\n\n🚫 {esc(why)}\n"
+                "<i>Сначала смените/дождитесь подходящего года РП.</i>",
+                M([[B("⬅️ К проекту", callback_data="nuc:exp")]]))
+    price = await project_price(iso)
+    site_prices = []
+    for label, mult, _note in SITES.values():
+        cp = await project_price(iso, mult)
+        site_prices.append(f"{label} — {statebudget.usd(cp['cost'])}")
+    supply = price.get("uranium") or {}
     lines = ["☢️ <b>МАНХЭТТЕН · выбор полигона</b>", "",
-             f"💰 Базовая стоимость: <b>{statebudget.usd(PROJECT_COST)}</b>",
-             "💸 По полигонам: " + " · ".join(f"{label} — {statebudget.usd(PROJECT_COST * mult)}"
-                                              for label, mult, _note in SITES.values()),
+             f"💰 Стоимость для <b>{esc(_name(iso))}</b>: <b>{statebudget.usd(price['cost'])}</b>",
+             f"<i>Базовая: {statebudget.usd(PROJECT_COST)} · ВВП ×{price['gdp_factor']:.2f} · "
+             f"опыт {price['exp']}/5 · риск +{price['risk'] * 100:.0f}%</i>",
+             f"☢️ Уран: {esc(supply.get('source') or '—')}" +
+             (f" · закупка +{statebudget.usd(supply['cost'])}" if supply.get("cost") else ""),
+             "💸 По полигонам: " + " · ".join(site_prices),
              f"⏳ Срок: <b>{PROJECT_HOURS:.0f} реальных часов</b>", "",
              "Полигон обязателен: без него нельзя провести испытание. "
              "Можно выбрать столицу — дешевле, но это убытки, паника и санкции.", ""]

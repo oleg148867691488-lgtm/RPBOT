@@ -2,18 +2,24 @@
 STYLE.PY — единый визуальный язык бота: заголовки, цитаты-блоки, шкалы и уровни.
 Только то, что понимает Telegram в HTML: <b>, <i>, <code>, <blockquote>, <blockquote expandable>.
 """
+import themes
 from textutils import esc
 
-LINE = "━━━━━━━━━━━━━━━━"
+LINE = themes.THEMES["classic"]["line"]
 THIN = "┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈"
 
 
 def title(emoji: str, text: str, sub: str = "") -> str:
-    """Заголовок экрана: эмодзи, жирный текст, подпись курсивом и линия."""
-    out = f"{emoji} <b>{esc(text)}</b>"
+    """Заголовок экрана: эмодзи, жирный текст, подпись курсивом и линия темы."""
+    th = themes.current()
+    if th["key"] == "classic":
+        out = f"{emoji} <b>{esc(text)}</b>"
+    else:
+        deco = th.get("decor") or "✦"
+        out = f"{deco} {emoji} <b>{esc(text)}</b> {deco}"
     if sub:
         out += f"\n<i>{esc(sub)}</i>"
-    return out + f"\n{LINE}"
+    return out + f"\n{th['line']}"
 
 
 def quote(text: str, expandable: bool = False) -> str:
@@ -46,7 +52,12 @@ def level(v: float):
 
 def dev_line() -> str:
     import config as C
-    return f"👨‍💻 <i>Разработчик: @{esc(C.DEVELOPER_USERNAME)}</i>"
+    label = esc(C.DEVELOPER_LABEL)
+    th = themes.current()
+    if th["key"] == "classic":
+        return f"<i>{label}</i>"
+    emoji = th.get("emoji") or "✦"
+    return f"<i>{emoji} {label} {emoji}</i>"
 
 
 def hdr_agency(text: str) -> str:

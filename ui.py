@@ -19,10 +19,11 @@ from telegram.ext import ContextTypes
 
 import auth
 import commands as cmd
+import themes
 import world
 import config as C
 import database as db
-from auth import is_owner, is_staff
+from auth import is_staff
 from events import EMOJI, EVENTS, MODE_NAMES, PER_DAY, create_event
 from handlers import facts_target, normal_tag_names, world_target
 from rptime import get_rp_datetime, now_msk
@@ -56,7 +57,6 @@ METRICS = {
 # МЕЛОЧИ
 # =====================================================================
 
-from auth import is_owner
 from style import LINE, dev_line, level, meter, quote, quote_html, title as hdr
 
 
@@ -98,14 +98,30 @@ def greeting() -> str:
 async def home_screen(user):
     s = await db.arun(db.get_stats)
     rp = get_rp_datetime()
-    owner = is_owner(user.id)
-    main_owner = auth.can_use_owner_panel(user.id)
-    lines = [hdr("👑",
-                 "RP BOT AI · режим разработчика" if main_owner else
-                 ("RP BOT AI · режим владельца" if owner else "RP BOT AI"),
-                 "полный доступ и настройки" if main_owner else
-                 ("доступ владельца ограничен" if owner else "штаб мира")),
-             f"{greeting()}, <b>{esc(user.first_name or 'друг')}</b>!", ""]
+    role = auth.role_of(user.id)
+    is_dev = role == "developer"
+    panel = auth.can_use_owner_panel(user.id)
+    theme_key = themes.use_for(user.id)
+    theme = themes.theme_of(user.id)
+    titles = {"developer": "RP BOT AI · режим разработчика",
+              "owner": "RP BOT AI · режим владельца",
+              "admin": "RP BOT AI · режим админа",
+              "player": "RP BOT AI"}
+    subtitles = {"developer": f"полный доступ везде · {C.DEVELOPER_LABEL}",
+                 "owner": "управление на своём сервере",
+                 "admin": "админ-доступ",
+                 "player": "штаб мира"}
+    if theme_key == "amethyst":
+        head_emoji = "🔮"
+    elif theme_key != "classic":
+        head_emoji = theme["emoji"]
+    else:
+        head_emoji = "🛠" if is_dev else "👑"
+    lines = []
+    if theme_key == "amethyst":
+        lines.append("✦ ✧ 💜 <b>AMETHYST · PREMIUM</b> 💜 ✧ ✦")
+    lines += [hdr(head_emoji, titles[role], subtitles[role]),
+              f"{greeting()}, <b>{esc(user.first_name or 'друг')}</b>!", ""]
     if rp["year"]:
         frac = 1 - (rp["days_to_new_year"] or 0) / 365
         lines += [f"📅 <b>{rp['full']}</b> <i>по РП</i>", f"<code>{bar(frac)}</code> {int(frac * 100)}% года", ""]
@@ -121,10 +137,13 @@ async def home_screen(user):
         [B("📰 Новости", callback_data="ui:nw:a:0"), B("📈 Биржа", callback_data="ui:mk")],
         [B("🌡 Напряжённость", callback_data="ui:tn"), B("🛡 Моя страна", callback_data="ui:mc")],
         [B("🕵️ Операции", callback_data="ui:op"), B("⚖️ Вердикт", callback_data="ui:vd")],
-        *([[B("👑 Панель разработчика", callback_data="ow:home")]] if main_owner else []),
+        *([[B("🔮 Панель разработчика" if theme_key == "amethyst" else "🛠 Панель разработчика",
+               callback_data="ow:home")]] if panel else []),
         [B("🏛 Экономика", callback_data="ui:ec"), B("🇺🇳 ООН", callback_data="ui:un")],
         [B("🕴 Агентство", callback_data="ag:h"), B("📅 Время РП", callback_data="ui:rp")],
         [B("📖 Помощь", callback_data="ui:hp")],
+        [B(f"{theme['emoji'] if theme_key != 'classic' else '🎨'} Тема", callback_data="ui:th"),
+         B("💸 Пожертвовать", callback_data="ui:don")],
     ]
     if is_staff(user.id):
         rows.append([B("🛠 Админ-панель", callback_data="ui:ad")])
@@ -231,6 +250,7 @@ async def facts_screen(h: str, page: int):
 
 
 async def verdict_screen(user):
+    themes.use_for(user.id)
     staff = is_staff(user.id)
     limit = C.VERDICT_LIMIT_STAFF if staff else C.VERDICT_LIMIT_PLAYER
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -251,6 +271,7 @@ async def verdict_screen(user):
 
 
 async def economy_screen(user):
+    themes.use_for(user.id)
     import economy
     iso = world.mycountry(user.id)
     if not iso:
@@ -309,6 +330,7 @@ def rp_screen():
 
 
 async def admin_screen(user):
+    themes.use_for(user.id)
     s = await db.arun(db.get_stats)
     role = auth.role_title(user.id)
     fc, _ = facts_target()
@@ -320,7 +342,10 @@ async def admin_screen(user):
     )
     rows = [
         [B("🏷 База по тегам", callback_data="ui:cs:0"), B("📊 Статистика", callback_data="ui:st")],
-        [B("💾 Эта тема = факты", callback_data="ui:sf"), B("🌍 Эта тема = мировые", callback_data="ui:sw")],
+    ]
+    if auth.is_developer(user.id):
+        rows.append([B("💾 Эта тема = факты", callback_data="ui:sf"), B("🌍 Эта тема = мировые", callback_data="ui:sw")])
+    rows += [
         [B("📍 Где храним?", callback_data="ui:wh"), B("👥 Админы", callback_data="ui:ads")],
         [B("🎖 Игроки: инфо и роли", callback_data="ap:l:0")],
         [B("🚪 Игроки (кик)", callback_data="pl:l:0")],
@@ -336,13 +361,18 @@ async def admin_screen(user):
 
 
 def admins_text() -> str:
-    main = ", ".join(f"<code>{i}</code>" for i in sorted(C.OWNER_IDS) if auth.is_main_owner(i)) or "—"
-    limited = ", ".join(f"<code>{i}</code>" for i in sorted(C.OWNER_IDS) if auth.is_limited_owner(i)) or "—"
+    dev = ", ".join(f"<code>{i}</code>" for i in auth.developer_ids()) or "—"
+    owners = ", ".join(f"<code>{i}</code>" for i in auth.owner_ids()) or "—"
     staff = ", ".join(f"<code>{i}</code>" for i in auth.staff_list()) or "—"
-    return (f"👥 <b>АДМИНЫ БОТА</b>\n\n👑 Главный владелец: {main}\n"
-            f"🛡 Ограниченные владельцы: {limited}\n🛡 Админы: {staff}\n\n"
+    return (f"👥 <b>РОЛИ БОТА</b>\n\n🛠 Разработчик: {dev}\n"
+            f"👑 Владелец: {owners}\n🛡 Админы: {staff}\n\n"
+            "Владелец управляет только локальными админами и РП на своём сервере; "
+            "панель, чаты, темы и очистка базы — только у разработчика.\n"
             "Роли и статистика игроков: <code>/player</code> или 🎖 <b>Игроки: инфо и роли</b>.\n"
-            "Добавить: <code>/addadmin ID</code> (главный владелец)\nУбрать: <code>/deladmin ID</code>")
+            "Владелец: <code>/owner add @ник</code> / <code>/owner del @ник</code> (только разработчик) "
+            "или кнопки в карточке игрока.\n"
+            "Админы: <code>/addadmin ID</code> / <code>/deladmin ID</code> (владелец или разработчик).\n\n"
+            f"<i>{esc(C.DEVELOPER_LABEL)}</i>")
 
 
 IMPORT_TEXT = (
@@ -367,6 +397,7 @@ async def ui_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     p = (q.data or "").split(":")
     kind = p[1] if len(p) > 1 else "home"
     user = q.from_user
+    themes.use_for(user.id)
     staff = is_staff(user.id)
 
     toast = None
@@ -392,6 +423,29 @@ async def ui_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if kind == "home":
         text, markup = await home_screen(user)
+        await edit_html(q, text, markup)
+
+    elif kind == "th":
+        text, markup = themes.theme_screen(user.id)
+        await edit_html(q, text, markup)
+
+    elif kind == "ts":
+        key = p[2] if len(p) > 2 else ""
+        ok = await db.arun(themes.set_theme, user.id, key)
+        themes.use_for(user.id)
+        text, markup = themes.theme_screen(user.id)
+        if not ok:
+            text = ("❌ Эта тема недоступна. Темы открываются донатерам после подтверждения "
+                    "разработчиком (или разработчику доступны все).\n\n" + text)
+        await edit_html(q, text, markup)
+
+    elif kind == "don":
+        text, markup = themes.donate_screen(user.id)
+        await edit_html(q, text, markup)
+
+    elif kind == "donr":
+        status = await themes.submit_request(context.bot, user)
+        text, markup = themes.request_result_screen(user.id, status)
         await edit_html(q, text, markup)
 
     elif kind == "ec":
@@ -479,13 +533,17 @@ async def ui_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await edit_html(q, text, markup)
 
     elif kind == "ev":
-        text, markup = events_admin_screen()
+        text, markup = events_admin_screen(user.id)
         await edit_html(q, text, markup)
 
     elif kind == "evm":
+        if not auth.is_developer(user.id):
+            await edit_html(q, "❌ Менять режим событий может только разработчик.",
+                            kb([B("⬅️ Назад", callback_data="ui:ev")]))
+            return
         if len(p) > 2 and p[2] in PER_DAY:
             await db.arun(db.set_setting, "events_mode", p[2])
-        text, markup = events_admin_screen()
+        text, markup = events_admin_screen(user.id)
         await edit_html(q, text, markup)
 
     elif kind in ("evr", "evk", "evb"):
@@ -588,6 +646,9 @@ async def ui_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await edit_html(q, cmd.text_where_save(), back_admin)
 
     elif kind in ("sf", "sw"):
+        if not auth.is_developer(user.id):
+            await edit_html(q, "❌ Менять темы фактов и мировых может только разработчик.", back_admin)
+            return
         text = await cmd._save_target("facts" if kind == "sf" else "world", q.message.chat,
                                       thread_id_of(q.message), context)
         await edit_html(q, text, back_admin)
@@ -838,11 +899,17 @@ def tension_screen():
 
 
 async def ops_screen(user):
-    staff = is_staff(user.id)
-    limit = C.OP_LIMIT_STAFF if staff else C.OP_LIMIT_PLAYER
+    themes.use_for(user.id)
+    role = auth.role_of(user.id)
+    no_limit = role == "developer"
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    used = await db.arun(db.get_usage, user.id, today, "op")
+    used = sum([await db.arun(db.get_usage, user.id, today, k) for k in ("attack", "terror", "op")])
     mine = world.mycountry(user.id)
+    limit = C.ATTACK_LIMIT_DAILY
+    if no_limit:
+        usage_line = f"📊 Сегодня: {used} · лимит: <b>без лимита</b> (разработчик)"
+    else:
+        usage_line = f"📊 Сегодня: <code>{bar(used / limit if limit else 1)}</code> {used}/{limit} · общий лимит /terror и /op"
     text = (
         "🕵️ <b>ТАЙНЫЕ ОПЕРАЦИИ</b>\n\n"
         "Напиши команду и <b>опиши операцию своими словами</b> — формат не важен. ИИ-ГМ сам поймёт цель, "
@@ -858,31 +925,35 @@ async def ops_screen(user):
         "\n"
         f"🏳️ Твоя страна: <b>{esc(ISO_RU.get(mine, mine)) if mine else 'не задана'}</b> "
         "<i>(/mycountry Россия)</i>\n"
-        f"📊 Сегодня: <code>{bar(used / limit if limit else 1)}</code> {used}/{limit}"
+        f"{usage_line}"
     )
     return text, kb([B("🌡 Напряжённость", callback_data="ui:tn")], HOME)
 
 
-def events_admin_screen():
+def events_admin_screen(viewer_id: int = 0):
     mode = db.get_setting("events_mode", "off")
     wc, _ = world_target()
+    dev = auth.is_developer(viewer_id)
     text = (
         "🎲 <b>СОБЫТИЯ МИРА</b>\n\n"
         f"Режим: <b>{esc(MODE_NAMES.get(mode, mode))}</b>\n"
-        f"Тема мировых: {'✅' if wc else '❌ не задана (/saveworld)'}\n\n"
+        f"Тема мировых: {'✅' if wc else '❌ не задана (разработчик: /saveworld)'}\n\n"
         "Бот сам публикует более 35 видов событий: от биржи, спорта, культуры и технологий до терактов, "
         "эпидемий, дипломатических скандалов и переворотов (самые тяжёлые — реже всего). "
         "В событиях участвуют не только страны с игроками, но и десятки других. Режимы — от тихого (~2 в день) до «Хаоса» (~30 в день).\n"
         "<i>Реальных людей по имени нет — только должности и вымышленные персонажи.</i>\n\n"
         "👇 Выбери вид для разовой генерации, запусти сразу несколько или дай свою идею — бот оформит её сам."
     )
-    row = [B(("• " if k == mode else "") + MODE_NAMES[k].split(" (")[0], callback_data=f"ui:evm:{k}") for k in PER_DAY]
+    rows = []
+    if dev:
+        row = [B(("• " if k == mode else "") + MODE_NAMES[k].split(" (")[0], callback_data=f"ui:evm:{k}") for k in PER_DAY]
+        rows += [row[:2], row[2:4], row[4:6], row[6:]]
     kinds = [B(f"{EVENTS[k]['emoji']} {EVENTS[k]['name']}", callback_data=f"ui:evk:{k}") for k in EVENTS]
-    krows = [kinds[i:i + 3] for i in range(0, len(kinds), 3)]
-    return text, kb(row[:2], row[2:4], row[4:6], row[6:], *krows,
-                    [B("🎲 Случайное", callback_data="ui:evr"), B("🎲×3", callback_data="ui:evb")],
-                    [B("💡 Своя идея", callback_data="ui:evi")],
-                    [B("⬅️ В админ-панель", callback_data="ui:ad"), HOME[0]])
+    rows += [kinds[i:i + 3] for i in range(0, len(kinds), 3)]
+    rows += [[B("🎲 Случайное", callback_data="ui:evr"), B("🎲×3", callback_data="ui:evb")],
+             [B("💡 Своя идея", callback_data="ui:evi")],
+             [B("⬅️ В админ-панель", callback_data="ui:ad"), HOME[0]]]
+    return text, kb(*rows)
 
 
 async def ops_log_screen():
@@ -899,6 +970,7 @@ async def ops_log_screen():
 
 
 async def country_screen(user):
+    themes.use_for(user.id)
     iso = world.mycountry(user.id)
     if not iso:
         return ("🛡 <b>МОЯ СТРАНА</b>\n\nСтрана не задана.\nУкажи: <code>/mycountry Россия</code>", kb(HOME))
@@ -957,6 +1029,15 @@ async def country_screen(user):
     rows = [("👑 Охрана высших лиц", "top"), ("🏛 Охрана чиновников", "gov"), ("👥 Охрана прочих", "civil"),
             ("🕵️ Разведка", "intel")]
     march = (world._load("army_march", {}) or {}).get(iso, {}) or {}
+    try:
+        import society as _soc
+        spend_line = (f"🏥 <b>Медицина (% ВВП):</b> {_soc.spending_pct(iso, 'healthcare'):g}%  ·  "
+                      f"🎓 <b>Образование (% ВВП):</b> {_soc.spending_pct(iso, 'education'):g}%  ·  "
+                      f"🚚 <b>Транспорт (% ВВП):</b> {_soc.spending_pct(iso, 'transport'):g}%")
+    except Exception:
+        spend_line = (f"🏥 <b>Медицина (% ВВП):</b> {esc(pv('healthcare'))}  ·  "
+                      f"🎓 <b>Образование (% ВВП):</b> {esc(pv('education'))}  ·  "
+                      f"🚚 <b>Транспорт (% ВВП):</b> {esc(pv('transport'))}")
     lines = [hdr("🛡", f"Моя страна: {ISO_RU.get(iso, iso)}"), "",
              f"👤 <b>Президент:</b> {esc(pv('president'))}",
              f"🤝 <b>Зам:</b> {esc(pv('vice_president'))}",
@@ -969,7 +1050,7 @@ async def country_screen(user):
                 f"{int(march.get('progress') or 0)}%"] if march else []),
              f"🪖 <b>Военнообязанность:</b> {esc(pv('conscription'))}",
              f"💱 <b>Курс:</b> {currency}",
-             f"🏥 <b>Медицина (% ВВП):</b> {esc(pv('healthcare'))}  ·  🎓 <b>Образование (% ВВП):</b> {esc(pv('education'))}",
+             spend_line,
              f"⚔️ <b>Военные расходы (% ВВП):</b> {esc(pv('military_pct'))}",
              f"🪖 <b>Мобилизация:</b> {soc['mobilization'] * 100:.0f}%  ·  🧳 <b>Миграция:</b> {soc['migration'] * 100:.1f}%",
              *([f"📜 <b>Законы:</b> {esc('; '.join(soc['laws'][-3:]))}"] if soc.get("laws") else []),
@@ -1021,6 +1102,39 @@ async def country_screen(user):
             lines += ["", f"🧪 <b>Манхэттен:</b> {esc(nuclear.project_text(iso, nst))}"]
     except Exception:
         log.exception("Не удалось получить ядерный статус для карточки")
+    try:
+        import space
+        sst = await db.arun(space.refresh, iso)
+        sats = sst.get("satellites") or []
+        if sats:
+            sa = sum(1 for s in sats if s.get("status") == "active")
+            sd = sum(1 for s in sats if s.get("status") == "done")
+            lines += ["", f"🛰 <b>Космические спутники:</b> в работе {sa} · на орбите {sd}"]
+    except Exception:
+        log.exception("Не удалось получить космические проекты для карточки")
+    try:
+        import ships
+        shst = await db.arun(ships.refresh, iso)
+        fships = shst.get("ships") or []
+        if fships:
+            fact = sum(1 for s in fships if s.get("status") == "active" and not s.get("refit"))
+            fb = sum(1 for s in fships if s.get("status") == "building")
+            fr = sum(1 for s in fships if s.get("refit"))
+            lines += ["", f"🚢 <b>Флот:</b> в строю {fact} · строится {fb}" +
+                      (f" · модернизируется {fr}" if fr else "")]
+    except Exception:
+        log.exception("Не удалось получить флот для карточки")
+    try:
+        import tanks
+        tnst = await db.arun(tanks.refresh, iso)
+        ftanks = tnst.get("tanks") or []
+        if ftanks:
+            ta = sum(1 for t in ftanks if t.get("status") == "active")
+            tb = sum(1 for t in ftanks if t.get("status") == "building")
+            school = tanks.school_for(iso)
+            lines += ["", f"🛡 <b>Танки:</b> школа «{esc(school.get('name') or '—')}» · в строю {ta} · строится {tb}"]
+    except Exception:
+        log.exception("Не удалось получить танковые проекты для карточки")
     if wars or allies or my_vassals or owned:
         lines += ["", "🌍 <b>МЕЖДУНАРОДНОЕ ПОЛОЖЕНИЕ</b>"]
         if wars:
@@ -1035,20 +1149,27 @@ async def country_screen(user):
         lines += ["", "📜 <b>Последние решения:</b>"] + [f"▪️ {esc(shorten(a['summary'] or '', 100))}" for a in acts]
     lines += ["", "<i>Экономика, бюджет и госдолг: <code>/economy</code>. Усилить охрану: <code>/action</code>. "
                   "Прокачать разведку: <code>/intel 300к</code>.</i>",
+              "<i>🏛 Политика и бюджет — кнопка внизу: идеология, доли ВВП на медицину, образование и транспорт, "
+              "законы и мобилизация.</i>",
+              "<i>🛰 Космические проекты — кнопка внизу: спутники разных типов и свои параметры с пересчётом цены.</i>",
+              "<i>🚢 Флот и корабли — кнопка внизу: постройка кораблей, своя сборка и модернизация.</i>",
+              "<i>🛡 Танковые проекты — кнопка внизу: национальные школы танков, свои параметры и постройка.</i>",
               "<i>🧪 Экспериментальные проекты — кнопка внизу: «Манхэттен», сухопутный крейсер, "
-              "атомные подводные лодки, авианосец и другие проекты.</i>",
-              "<i>⚖️ Законы и мобилизация — кнопка внизу: вручную меняй призыв, экономику, "
-              "порядок и прессу.</i>"]
-    nav = [B("🔄 Обновить", callback_data="ui:mc")]
-    nav.insert(0, B("🧪 Экспериментальные проекты", callback_data="exp:home"))
-    nav.insert(0, B("⚖️ Законы и мобилизация", callback_data="soc:home"))
+              "атомные подводные лодки, авианосец и другие проекты.</i>"]
+    nav = [B("🏛 Политика и бюджет", callback_data="soc:home"),
+           B("🛰 Космические проекты", callback_data="sp:home"),
+           B("🚢 Флот и корабли", callback_data="shp:home"),
+           B("🛡 Танковые проекты", callback_data="tnk:home"),
+           B("🧪 Экспериментальные проекты", callback_data="exp:home"),
+           B("🔄 Обновить", callback_data="ui:mc")]
     try:
         import nuclear
         if nuclear_ready:
             nav.insert(0, B("☢️ Ядерная сила", callback_data="nuc:force"))
     except Exception:
         log.exception("Не удалось добавить ядерные кнопки в карточку страны")
-    return "\n".join(lines), kb(nav, HOME)
+    nav_rows = [nav[i:i + 2] for i in range(0, len(nav), 2)]
+    return "\n".join(lines), kb(*nav_rows, HOME)
 
 
 async def rollback_target_view(kind: str, rid: int):

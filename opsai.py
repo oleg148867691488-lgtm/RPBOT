@@ -19,6 +19,7 @@ import config as C
 import database as db
 import ops
 import world
+from auth import owner_all_ids
 from events import (
     EVENTS, FORMATS, SYSTEM_PROMPT, build_context, format_event, play_countries, publish, schedule_followup, split_headline,
 )
@@ -732,7 +733,7 @@ async def execute_attack(bot, user, spec: dict, chat_id: int = None, thread_id: 
     gm = report.replace("ОТЧЁТ", f"ЖУРНАЛ ГМ · от {esc(user.first_name or user.id)}", 1)
     if strike:
         gm += f"\n\n⚠️ <b>Акт агрессии.</b> Если нужна война: <code>/war {esc(an)} {esc(tn)}</code>"
-    for owner in C.OWNER_IDS:
+    for owner in owner_all_ids():
         try:
             await bot.send_message(owner, gm, parse_mode="HTML")
         except Exception:

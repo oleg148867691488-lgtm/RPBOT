@@ -87,14 +87,19 @@ def war_forces() -> dict:
 
 def profile_values() -> dict:
     """Числа из одобренных анкет государств: {iso: {gdp, gdp_pc, pop, army}} (организации и персонажи в топ стран не входят)."""
-    from anketacheck import parse_number
+    from anketacheck import parse_number, parse_money
     out = {}
     for code, prof in world._load("profiles", {}).items():
         if not isinstance(prof, dict) or prof.get("kind") != "country":
             continue
         f, vals = prof.get("f") or {}, {}
         for key in ("gdp", "gdp_pc", "pop", "army"):
-            v = parse_number(f.get(key)) if f.get(key) else None
+            if not f.get(key):
+                continue
+            if key in ("gdp", "gdp_pc"):
+                v = parse_money(f.get(key))[0]          # рубли/евро/кроны → текущий РП-курс в $
+            else:
+                v = parse_number(f.get(key))
             if v and v > 0:
                 vals[key] = v
         if vals:

@@ -1,9 +1,12 @@
 """
-SOCIETYUI.PY — ручная настройка мобилизации и законов страны.
+SOCIETYUI.PY — ручная настройка политики, идеологии и расходов бюджета страны.
 
-Игрок открывает /mycountry → «Законы и мобилизация» и переключает уровни
-мобилизации или политики. Каждое изменение сразу даёт баффы и дебаффы:
-армия/защита, стабильность, напряжение, миграция и экономика.
+Игрок открывает /mycountry → «Политика и бюджет» и меняет:
+• идеологию государства;
+• доли ВВП на медицину, образование и транспорт;
+• уровни мобилизации и политики (призыв, экономика, порядок, пресса).
+Каждое изменение сразу сохраняется в карточке страны; политика и мобилизация
+дают баффы и дебаффы армии/защиты, стабильности, напряжения, миграции и экономики.
 """
 import logging
 
@@ -50,14 +53,39 @@ async def home_view(iso: str):
     s = society.get(iso)
     mob = float(s.get("mobilization") or 0)
     level = society._mob_level(mob)
-    lines = [f"🏛 <b>ЗАКОНЫ И МОБИЛИЗАЦИЯ · {esc(_name(iso))}</b>", "",
+    editable = society.profile_editable(iso)
+    fields = society.profile_fields(iso)
+    ideology = str(fields.get("ideology") or "").strip() or "—"
+    lines = [f"🏛 <b>ПОЛИТИКА И БЮДЖЕТ · {esc(_name(iso))}</b>", "",
+             f"🏛 <b>Идеология:</b> {esc(ideology)}", "",
              _mob_line(iso, s), "",
              f"Текущий уровень: <b>{level[1]} {esc(level[2])}</b>",
              f"<i>{esc(level[4])}</i>", ""]
+    if not editable:
+        lines += ["<i>Идеологию и расходы ВВП можно менять только у государства, а не у организации/персонажа.</i>", ""]
+    lines.append("<b>Расходы (% ВВП):</b>")
+    for key, (label, _default) in society.SPENDING.items():
+        val = society.spending_pct(iso, key)
+        lines.append(f"{label}: <b>{val:g}%</b>")
+    lines.append("")
     if s.get("laws"):
         lines.append("📜 <b>Законы:</b> " + esc("; ".join(s["laws"][-4:])))
-    lines += ["", "Выбери уровень мобилизации — это сразу изменит армию, экономику и напряжение.", ""]
+
+    lines += ["", "Выбери уровень мобилизации — это сразу изменит армию, экономику и напряжение.",
+              "Идеология и доли ВВП меняются кнопками ниже и сохраняются в карточке страны.", ""]
     rows = []
+    if editable:
+        rows.append([B(f"🏛 Идеология: {ideology[:30]}", callback_data="soc:ideo")])
+    for key, (label, _default) in society.SPENDING.items():
+        val = society.spending_pct(iso, key)
+        if editable:
+            rows.append([B(f"{label} · {val:g}%", callback_data=f"soc:sp:{key}:0"),
+                         B("−5", callback_data=f"soc:sp:{key}:-5"),
+                         B("−1", callback_data=f"soc:sp:{key}:-1"),
+                         B("+1", callback_data=f"soc:sp:{key}:1"),
+                         B("+5", callback_data=f"soc:sp:{key}:5")])
+        else:
+            rows.append([B(f"{label} · {val:g}%", callback_data="soc:home")])
     mob_buttons = []
     for idx, (value, emoji, name, _sub, _eff) in enumerate(society.MOB_LEVELS):
         mob_buttons.append(B(f"{emoji} {name} · {value * 100:.0f}%", callback_data=f"soc:mob:{idx}"))
@@ -70,6 +98,25 @@ async def home_view(iso: str):
         if item:
             rows.append([B(f"📜 {society.POLICY_TITLES[key]}: {item[1]}", callback_data=f"soc:pol:{key}")])
     rows.append([B("🔄 Обновить", callback_data="soc:home"), B("🏠 Моя страна", callback_data="ui:mc")])
+    return "\n".join(lines), M(rows)
+
+
+async def ideology_view(iso: str):
+    """Выбор идеологии кнопками."""
+    if not society.profile_editable(iso):
+        return "⚠️ Идеология доступна только для государств.", M([[B("⬅️ Назад", callback_data="soc:home")]])
+    opts = society.ideology_options(iso)
+    current = str(society.profile_fields(iso).get("ideology") or "").strip()
+    lines = [f"🏛 <b>ИДЕОЛОГИЯ · {esc(_name(iso))}</b>", "",
+             f"Сейчас: <b>{esc(current or '—')}</b>", "",
+             "Выбери идеологию кнопкой — она сразу сохранится в карточке страны.", ""]
+    btns = []
+    for idx, (name, desc) in enumerate(opts):
+        mark = "✅ " if name == current else ""
+        lines.append(f"{mark}<b>{esc(name)}</b> — <i>{esc(desc)}</i>")
+        btns.append(B(f"{mark}{name}", callback_data=f"soc:ideoset:{idx}"))
+    rows = [btns[i:i + 2] for i in range(0, len(btns), 2)]
+    rows.append([B("⬅️ К политике", callback_data="soc:home"), B("🏠 Моя страна", callback_data="ui:mc")])
     return "\n".join(lines), M(rows)
 
 
@@ -104,6 +151,27 @@ async def callback(update, context):
     action = parts[1] if len(parts) > 1 else ""
     try:
         if action == "home":
+            text, markup = await home_view(iso)
+        elif action == "ideo":
+            text, markup = await ideology_view(iso)
+        elif action == "ideoset":
+            opts = society.ideology_options(iso)
+            idx = int(parts[2]) if len(parts) > 2 and parts[2].lstrip("-").isdigit() else -1
+            if 0 <= idx < len(opts):
+                await db.arun(society.set_ideology, iso, opts[idx][0])
+            text, markup = await ideology_view(iso)
+        elif action == "sp":
+            key = parts[2] if len(parts) > 2 else ""
+            try:
+                delta = float(parts[3]) if len(parts) > 3 else 0.0
+            except ValueError:
+                delta = 0.0
+            if key in society.SPENDING and delta:
+                new_val = await db.arun(society.adjust_spending, iso, key, delta)
+                if new_val is None:
+                    text, markup = await home_view(iso)
+                    await edit_html(q, "⚠️ Расходы ВВП можно менять только у государства.", markup)
+                    return
             text, markup = await home_view(iso)
         elif action == "mob":
             idx = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else -1

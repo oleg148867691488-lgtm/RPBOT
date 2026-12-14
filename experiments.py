@@ -15,8 +15,10 @@ from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as M
 import database as db
 import economy
 import geo
+import projects
 import statebudget
 import world
+from rptime import get_rp_datetime
 from textutils import esc
 from tg import edit_html, safe_reply
 from worldbank import ISO_RU
@@ -25,7 +27,8 @@ log = logging.getLogger(__name__)
 
 KEY = "experiments"
 
-# key: (эмодзи, название, цена $, реальные часы, эффект, описание)
+# key: (эмодзи, название, БАЗОВАЯ цена $, реальные часы, эффект, описание)
+# Итоговая цена считается для конкретной страны через projects.country_price().
 PROJECTS = {
     "land_cruiser": (
         "🛡", "Тяжёлый сухопутный крейсер", 240_000_000, 6.0,
@@ -69,6 +72,18 @@ PROJECTS = {
     ),
 }
 
+# Отрасль проекта для расчёта опыта страны (projects.DOMAINS).
+EXPERIMENT_DOMAINS = {
+    "land_cruiser": "armor",
+    "nuclear_sub": "shipbuilding",
+    "supercarrier": "shipbuilding",
+    "railgun": "missile",
+    "hypersonic": "missile",
+    "exosuit": "robotics",
+    "quantum": "cyber",
+    "high_speed_rail": "infrastructure",
+}
+
 # Требования к стране. Даже с полной казной Ватикан не построит атомную подлодку.
 REQUIREMENTS = {
     "land_cruiser": {"pop": 2_000_000, "army": 15_000, "gdp": 30_000_000_000},
@@ -79,6 +94,12 @@ REQUIREMENTS = {
     "exosuit": {"pop": 5_000_000, "army": 20_000, "gdp": 50_000_000_000},
     "quantum": {"pop": 5_000_000, "army": 5_000, "gdp": 50_000_000_000},
     "high_speed_rail": {"pop": 10_000_000, "gdp": 100_000_000_000},
+}
+# Минимальный год РП для технологии (чтобы в 1930-м не строили атомные лодки и гиперзвук).
+MIN_YEARS = {
+    "land_cruiser": 1917, "nuclear_sub": 1954, "supercarrier": 1918,
+    "railgun": 2000, "hypersonic": 2000, "exosuit": 2000,
+    "quantum": 1980, "high_speed_rail": 1964,
 }
 
 MICRO = {"VAT", "SMR", "MCO", "LIE", "AND", "MHL", "FSM", "NRU", "PLW", "TUV",
@@ -163,6 +184,14 @@ def missing_requirements(iso: str, key: str, stats: dict) -> list:
         reasons.append("нужен выход к морю")
     if iso in MICRO:
         reasons.append("слишком малая страна для такого проекта")
+    min_year = MIN_YEARS.get(key)
+    if min_year:
+        try:
+            year = int(get_rp_datetime().get("year") or 0)
+        except Exception:
+            year = 0
+        if year and year < min_year:
+            reasons.append(f"технология появится в {min_year} году РП")
     for stat, need in req.items():
         if stat == "coast":
             continue
@@ -228,6 +257,17 @@ def refresh(iso: str) -> dict:
     return st
 
 
+async def project_price(iso: str, key: str, stats: dict = None) -> dict:
+    """Динамическая цена экспериментального проекта для страны."""
+    spec = PROJECTS.get(key)
+    if not spec:
+        return {"cost": 0, "exp": 0, "gdp_factor": 1.0, "risk": 0.0, "gdp": 0.0}
+    if stats is None:
+        stats = await country_stats(iso)
+    gdp = (stats or {}).get("gdp")
+    return await projects.country_price(iso, spec[2], EXPERIMENT_DOMAINS.get(key), gdp=gdp)
+
+
 async def start(iso: str, key: str):
     """Начать экспериментальный проект. Возвращает (ok, текст)."""
     st = await db.arun(refresh, iso)
@@ -242,7 +282,9 @@ async def start(iso: str, key: str):
     reasons = missing_requirements(iso, key, stats)
     if reasons:
         return False, "Проект недоступен: " + "; ".join(reasons) + "."
-    emoji, name, cost, hours, _effect, _desc = PROJECTS[key]
+    emoji, name, _base_cost, hours, _effect, _desc = PROJECTS[key]
+    price = await project_price(iso, key, stats)
+    cost = price["cost"]
     ok, _iso, _tr, err = await statebudget.pay_iso(iso, cost)
     if not ok:
         return False, (err or "В бюджете страны недостаточно средств.") + \
@@ -254,6 +296,8 @@ async def start(iso: str, key: str):
     _write(iso, st)
     return True, (f"{emoji} <b>{esc(name)}</b> — проект запущен.\n"
                   f"💰 {statebudget.usd(cost)} · ⏳ срок ~{hours:.0f} ч реального времени.\n"
+                  f"<i>Цена для {esc(_name(iso))}: ВВП ×{price['gdp_factor']:.2f}, "
+                  f"опыт {price['exp']}/5, риск +{price['risk'] * 100:.0f}%.</i>\n"
                   "После завершения эффект применится автоматически.")
 
 
@@ -267,26 +311,29 @@ def _status_line(key: str, p: dict) -> str:
 
 async def home_view(iso: str):
     st = await db.arun(refresh, iso)
-    projects = st.get("projects") or {}
-    stats = {} if all(missing_requirements(iso, k, {}) for k in PROJECTS) else await country_stats(iso)
-    active = sum(1 for p in projects.values() if p.get("status") == "active")
-    done = sum(1 for p in projects.values() if p.get("status") == "done")
+    my_projects = st.get("projects") or {}
+    stats = await country_stats(iso)
+    active = sum(1 for p in my_projects.values() if p.get("status") == "active")
+    done = sum(1 for p in my_projects.values() if p.get("status") == "done")
     lines = ["🧪 <b>ЭКСПЕРИМЕНТАЛЬНЫЕ ПРОЕКТЫ</b>", f"Страна: <b>{esc(_name(iso))}</b>",
              f"В работе: <b>{active}</b> · завершено: <b>{done}</b>", ""]
-    if projects:
+    if my_projects:
         lines.append("<b>Твои проекты:</b>")
-        for key, p in projects.items():
+        for key, p in my_projects.items():
             if key in PROJECTS:
                 lines.append("  " + _status_line(key, p))
         lines.append("")
     lines += ["<b>Доступные проекты:</b>",
               "🔒 — не хватает возможностей страны. Выбери проект кнопкой.", ""]
     rows = []
-    for key, (emoji, name, cost, hours, _effect, _desc) in PROJECTS.items():
-        p = projects.get(key) or {}
+    lines.append("<i>Цены динамические: зависят от ВВП страны, опыта в отрасли, напряжённости и войны.</i>")
+    lines.append("")
+    for key, (emoji, name, _base_cost, hours, _effect, _desc) in PROJECTS.items():
+        p = my_projects.get(key) or {}
         missing = missing_requirements(iso, key, stats)
         mark = "✅ " if p.get("status") == "done" else "⏳ " if p.get("status") == "active" else ("🔒 " if missing else "")
-        rows.append([B(f"{mark}{emoji} {name} · {statebudget.usd(cost)} · {hours:.0f}ч",
+        price = await project_price(iso, key, stats)
+        rows.append([B(f"{mark}{emoji} {name} · {statebudget.usd(price['cost'])} · {hours:.0f}ч",
                        callback_data=f"exp:view:{key}")])
     rows.append([B("☢️ Манхэттен / Ядерная сила", callback_data="nuc:exp")])
     rows.append([B("🔄 Обновить", callback_data="exp:home"), B("🏠 Моя страна", callback_data="ui:mc")])
@@ -297,11 +344,14 @@ async def detail_view(iso: str, key: str):
     st = await db.arun(refresh, iso)
     if key not in PROJECTS:
         return "❌ Неизвестный проект.", M([[B("⬅️ Назад", callback_data="exp:home")]])
-    stats = {} if missing_requirements(iso, key, {}) else await country_stats(iso)
-    emoji, name, cost, hours, effect, desc = PROJECTS[key]
+    stats = await country_stats(iso)
+    emoji, name, base_cost, hours, effect, desc = PROJECTS[key]
+    price = await project_price(iso, key, stats)
     p = (st.get("projects") or {}).get(key) or {}
     lines = [f"{emoji} <b>{esc(name)}</b>", "", esc(desc), "",
-             f"💰 Стоимость: <b>{statebudget.usd(cost)}</b>",
+             f"💰 Стоимость для <b>{esc(_name(iso))}</b>: <b>{statebudget.usd(price['cost'])}</b>",
+             f"<i>Базовая: {statebudget.usd(base_cost)} · ВВП ×{price['gdp_factor']:.2f} · "
+             f"опыт {price['exp']}/5 · риск +{price['risk'] * 100:.0f}%</i>",
              f"⏳ Срок: <b>{hours:.0f} ч</b>",
              f"📈 Эффект: <b>{esc(_effect_text(effect))}</b>",
              requirements_line(iso, key, stats), ""]

@@ -24,6 +24,7 @@ from telegram.ext import (
 
 import commands as cmd
 import config as C
+import themes
 import database as db
 import events
 import agency
@@ -49,6 +50,9 @@ import un
 import nuclear
 import experiments
 import societyui
+import space
+import ships
+import tanks
 import wars
 import worldbank
 from handlers import handle_message, verdict_command
@@ -117,6 +121,7 @@ async def post_init(app: Application):
     await app.bot.set_my_commands([
         BotCommand("menu", "Главное меню"),
         BotCommand("help", "Помощь"),
+        BotCommand("theme", "Темы оформления"),
         BotCommand("verdict", "Вердикт по ситуации"),
         BotCommand("otvet", "Ответ страны на любое обращение"),
         BotCommand("info", "Сводка по стране"),
@@ -131,7 +136,10 @@ async def post_init(app: Application):
         BotCommand("nuclear", "Ядерный проект и арсенал"),
         BotCommand("nukecode", "Подтвердить запуск кодом из лички"),
         BotCommand("experiments", "Экспериментальные проекты страны"),
-        BotCommand("laws", "Законы и мобилизация страны"),
+        BotCommand("space", "Космические проекты и спутники"),
+        BotCommand("ships", "Флот: постройка и модернизация кораблей"),
+        BotCommand("tanks", "Танковые проекты и национальные школы"),
+        BotCommand("laws", "Политика, идеология и бюджет страны"),
         BotCommand("op", "Тайная операция"),
         BotCommand("spy", "Шпионаж: кража секретов"),
         BotCommand("intel", "Прокачать разведку страны"),
@@ -194,10 +202,11 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
             except Exception:
                 pass
 
-    if C.ADMIN_ID and time.time() - _last_notify > 300:
+    notify = sorted(C.DEVELOPER_IDS)[:1]
+    if notify and time.time() - _last_notify > 300:
         _last_notify = time.time()
         try:
-            await context.bot.send_message(C.ADMIN_ID, f"⚠️ Ошибка бота:\n{type(err).__name__}: {str(err)[:400]}")
+            await context.bot.send_message(notify[0], f"⚠️ Ошибка бота:\n{type(err).__name__}: {str(err)[:400]}")
         except Exception:
             pass
 
@@ -259,6 +268,7 @@ def main():
     app.add_handler(CommandHandler("unban", access.unban_command))
     app.add_handler(CommandHandler("access", access.access_command))
     app.add_handler(CommandHandler("allowchat", access.allowchat_command))
+    app.add_handler(CommandHandler("denychat", access.denychat_command))
     app.add_handler(CommandHandler("history", history.history_command))
     app.add_handler(CommandHandler("wikitest", wikiphoto.wikitest_command))
     app.add_handler(CommandHandler("photos", wikiphoto.photos_command))
@@ -291,6 +301,9 @@ def main():
     app.add_handler(CommandHandler(["nuclear", "nuke"], nuclear.nuclear_command))
     app.add_handler(CommandHandler("nukecode", nuclear.code_command))
     app.add_handler(CommandHandler(["experiments", "experimental", "exp", "projects"], experiments.command))
+    app.add_handler(CommandHandler(["space", "cosmos", "satellite", "satellites", "kosmos"], space.command))
+    app.add_handler(CommandHandler(["ships", "fleet", "flot", "korabli"], ships.command))
+    app.add_handler(CommandHandler(["tanks", "tank", "bronya"], tanks.command))
     app.add_handler(CommandHandler(["laws", "society", "mobilization"], societyui.command))
     app.add_handler(CommandHandler("mycountry", gc.mycountry_command))
     app.add_handler(CommandHandler("myorg", players.myorg_command))
@@ -303,6 +316,9 @@ def main():
     app.add_handler(CommandHandler("player", adminpanel.player_command))
     app.add_handler(CommandHandler(["promote", "povysit"], adminpanel.promote_command))
     app.add_handler(CommandHandler(["demote", "ponizit"], adminpanel.demote_command))
+    app.add_handler(CommandHandler(["owner", "owners"], adminpanel.owner_command))
+    app.add_handler(CommandHandler("theme", themes.command))
+    app.add_handler(CommandHandler("donor", themes.donor_command))
     app.add_handler(CommandHandler("orgs", players.orgs_command))
     app.add_handler(CommandHandler("clearorg", players.clearorg_command))
     app.add_handler(CommandHandler("delorg", players.delorg_command))
@@ -345,6 +361,9 @@ def main():
     app.add_handler(CallbackQueryHandler(un.callback, pattern=r"^un:"))
     app.add_handler(CallbackQueryHandler(nuclear.callback, pattern=r"^nuc:"))
     app.add_handler(CallbackQueryHandler(experiments.callback, pattern=r"^exp:"))
+    app.add_handler(CallbackQueryHandler(space.callback, pattern=r"^sp:"))
+    app.add_handler(CallbackQueryHandler(ships.callback, pattern=r"^shp:"))
+    app.add_handler(CallbackQueryHandler(tanks.callback, pattern=r"^tnk:"))
     app.add_handler(CallbackQueryHandler(societyui.callback, pattern=r"^soc:"))
     app.add_handler(CallbackQueryHandler(agencyui.callback, pattern=r"^ag:"))
     app.add_handler(CallbackQueryHandler(aiwars.callback, pattern=r"^aw:"))
@@ -357,6 +376,7 @@ def main():
     app.add_handler(CallbackQueryHandler(persons.callback, pattern=r"^pd:"))
     app.add_handler(CallbackQueryHandler(wars.war_callback, pattern=r"^war:"))
     app.add_handler(CallbackQueryHandler(cmd.menu_callback, pattern=r"^menu_"))
+    app.add_handler(CallbackQueryHandler(themes.callback, pattern=r"^dn:"))
     app.add_error_handler(error_handler)
 
     app.run_polling(allowed_updates=["message", "callback_query", "my_chat_member", "chat_member"], drop_pending_updates=True)

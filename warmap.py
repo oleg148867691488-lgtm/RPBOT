@@ -79,6 +79,28 @@ CITY_RU = {
 
     "Pskov": "Псков", "Kaluga": "Калуга", "Tula": "Тула", "Ryazan": "Рязань",
     "Penza": "Пенза", "Saratov": "Саратов", "Volgograd": "Волгоград",
+
+    # крупные города мира — чтобы бои/десанты и «где действия» находились по русским названиям
+    "San Francisco": "Сан-Франциско", "Los Angeles": "Лос-Анджелес", "New York": "Нью-Йорк",
+    "Washington,  D.C.": "Вашингтон", "Washington, D.C.": "Вашингтон", "Washington": "Вашингтон",
+    "Chicago": "Чикаго", "Houston": "Хьюстон", "Miami": "Майами", "Seattle": "Сиэтл",
+    "Boston": "Бостон", "Atlanta": "Атланта", "Dallas": "Даллас", "Denver": "Денвер",
+    "Phoenix": "Финикс", "Philadelphia": "Филадельфия", "Detroit": "Детройт",
+    "San Diego": "Сан-Диего", "Las Vegas": "Лас-Вегас", "New Orleans": "Новый Орлеан",
+    "Honolulu": "Гонолулу", "Anchorage": "Анкоридж", "San Antonio": "Сан-Антонио",
+    "Austin": "Остин", "Portland": "Портленд", "Sacramento": "Сакраменто",
+    "Oakland": "Окленд", "San Jose": "Сан-Хосе",
+    "Da Nang": "Дананг", "Hanoi": "Ханой", "Ho Chi Minh City": "Хошимин", "Saigon": "Сайгон",
+    "Hue": "Хюэ", "Haiphong": "Хайфон", "Hai Phong": "Хайфон", "Nha Trang": "Нячанг",
+    "Can Tho": "Кантхо", "Vinh": "Винь", "Quang Ngai": "Куангнгай", "Qui Nhon": "Куинён",
+    "Buon Ma Thuot": "Буонметхуот", "Pleiku": "Плейку", "Bien Hoa": "Бьенхоа",
+    "Vung Tau": "Вунгтау", "My Tho": "Мито", "Long Xuyen": "Лонгсюен",
+    "Thai Nguyen": "Тхайнгуен", "Nam Dinh": "Намдинь", "Thanh Hoa": "Тханьхоа",
+    "Dong Hoi": "Донгхой", "Dong Ha": "Донгха", "Quang Tri": "Куангчи", "Tam Ky": "Тамки",
+    "Kon Tum": "Контум", "Tuy Hoa": "Туихоа", "Da Lat": "Далат", "Phan Thiet": "Фантьет",
+    "London": "Лондон", "Paris": "Париж", "Berlin": "Берлин", "Tokyo": "Токио", "Seoul": "Сеул",
+    "Beijing": "Пекин", "Warsaw": "Варшава", "Prague": "Прага", "Vienna": "Вена",
+    "Rome": "Рим", "Madrid": "Мадрид", "Ottawa": "Оттава", "Canberra": "Канберра",
 }
 
 # небольшие населённые пункты, важные на восточном фронте, но отсутствующие в базовом слое
@@ -793,6 +815,7 @@ def _resolve_control(a: str, b: str, ctl: dict):
     """Сопоставить A/B-контроль вердикта с реальными областями и городами."""
     out, unresolved, seen = [], {"A": [], "B": []}, set()
     for side in ("A", "B"):
+        own_iso = a if side == "A" else b
         names = ctl.get(side) if isinstance(ctl.get(side), list) else []
         for raw in names:
             raw = str(raw or "").strip()
@@ -803,6 +826,8 @@ def _resolve_control(a: str, b: str, ctl: dict):
                 if raw not in unresolved[side]:
                     unresolved[side].append(raw)
                 continue
+            if entry.get("iso") == own_iso:
+                continue                                   # своя территория — не «захват»
             key = (side, entry["kind"], entry["iso"], _norm_geo(entry["name"]))
             if key in seen:
                 continue
@@ -821,6 +846,19 @@ def _resolve_control(a: str, b: str, ctl: dict):
                 chosen[key] = e
         out = list(chosen.values())
     return out, unresolved
+
+
+def _filter_owned(resolved, owned_a, owned_b, a=None, b=None):
+    """Убрать из контроля записи, которые на самом деле являются своей/аннексированной территорией."""
+    out = []
+    for e in resolved or []:
+        side, iso = e.get("side"), e.get("iso")
+        own = owned_a if side == "A" else owned_b
+        own_iso = a if side == "A" else b
+        if iso == own_iso or (iso and iso in own):
+            continue
+        out.append(e)
+    return out
 
 
 def _same_geo(a: dict, b: dict) -> bool:
@@ -842,6 +880,7 @@ def _partial_entries(a: str, b: str, ctl: dict, resolved: list, front_text: str 
     side = str(ctl.get("advance_side") or "").upper()
     if side not in ("A", "B") or not (0 < km <= 60):
         return resolved
+    own_iso = a if side == "A" else b
     took = ctl.get("took") if isinstance(ctl.get("took"), dict) else {}
     names = []
     for v in took.values():
@@ -852,11 +891,11 @@ def _partial_entries(a: str, b: str, ctl: dict, resolved: list, front_text: str 
         entry = _match_control_name(raw, a, b)
         if not entry:
             continue
-        if entry.get("iso") == side:
+        if entry.get("iso") == own_iso:
             continue
         found = None
         for e in resolved:
-            if e.get("side") == side and e.get("iso") != side and _same_geo(e, entry):
+            if e.get("side") == side and e.get("iso") != own_iso and _same_geo(e, entry):
                 found = e
                 e["partial"] = True
                 e["advance_km"] = km
@@ -866,12 +905,40 @@ def _partial_entries(a: str, b: str, ctl: dict, resolved: list, front_text: str 
                              "name": entry["name"], "row": entry.get("row"),
                              "place": entry.get("place"), "raw": raw,
                              "partial": True, "advance_km": km})
+        # если назван город — родительская область из контроля тоже не должна закрашиваться целиком
+        if entry.get("kind") == "city" and entry.get("place"):
+            p = entry["place"]
+            parent = _region_for_point(entry["iso"], float(p["lon"]), float(p["lat"]))
+            if parent:
+                for e in resolved:
+                    if (e.get("side") == side and e.get("iso") == entry["iso"]
+                            and e.get("kind") == "region" and e.get("row") is parent):
+                        e["partial"] = True
+                        e["advance_km"] = km
+    front_points = _text_geo_points(front_text, a, b, limit=8)
+    front_partial = _looks_partial(front_text)
+    if front_partial:
+        front_keys = set()
+        for _lon, _lat, name in front_points:
+            ent = _match_control_name(name, a, b)
+            if ent:
+                front_keys.add((ent["kind"], ent["iso"], _norm_geo(ent["name"])))
+        for e in resolved:
+            if (e.get("side") == side and e.get("iso") != own_iso and not e.get("partial")
+                    and (e.get("kind"), e.get("iso"), _norm_geo(e.get("name"))) in front_keys):
+                e["partial"] = True
+                e["advance_km"] = km
     # сам текст контроля мог быть «юго-запад области на 5 км»
     for e in resolved:
-        if (e.get("side") == side and e.get("iso") != side and not e.get("partial")
+        if (e.get("side") == side and e.get("iso") != own_iso and not e.get("partial")
                 and _looks_partial(e.get("raw") or e.get("name") or "")):
             e["partial"] = True
             e["advance_km"] = km
+    # если во фронте написано «5 км», а в контроле ровно одна новая цель — это она
+    enemy_res = [e for e in resolved if e.get("side") == side and e.get("iso") != own_iso]
+    if front_partial and not any(e.get("partial") for e in enemy_res) and len(enemy_res) == 1:
+        enemy_res[0]["partial"] = True
+        enemy_res[0]["advance_km"] = km
     # фронт может прямо назвать область/город, даже если provinces пуст
     seen = {(e.get("kind"), e.get("iso"), _norm_geo(e.get("name"))) for e in resolved}
     for _lon, _lat, name in _text_geo_points(front_text, a, b, limit=6):
@@ -881,14 +948,25 @@ def _partial_entries(a: str, b: str, ctl: dict, resolved: list, front_text: str 
         key = (entry.get("kind"), entry.get("iso"), _norm_geo(entry.get("name")))
         if key in seen:
             continue
-        if entry.get("iso") == side:
+        if entry.get("iso") == own_iso:
             continue
         seen.add(key)
         resolved.append({"side": side, "kind": entry["kind"], "iso": entry["iso"],
                          "name": entry["name"], "row": entry.get("row"),
                          "place": entry.get("place"), "raw": name,
                          "partial": True, "advance_km": km})
-    return resolved
+    # если область уже частичная, её город не дублируем отдельной «частичной» записью
+    partial_regions = {(e.get("iso"), id(e.get("row"))) for e in resolved
+                       if e.get("partial") and e.get("kind") == "region" and e.get("row")}
+    keep = []
+    for e in resolved:
+        if e.get("kind") == "city" and e.get("partial") and e.get("place"):
+            p = e["place"]
+            parent = _region_for_point(e.get("iso"), float(p["lon"]), float(p["lat"]))
+            if parent and (e.get("iso"), id(parent)) in partial_regions:
+                continue
+        keep.append(e)
+    return keep
 
 
 def _control_boxes(resolved) -> list:
@@ -993,15 +1071,91 @@ def _focus_geo_points(a, b, ctl, text=""):
                 seen.add(key)
                 pts.append((lon, lat, name))
     return pts
+def _iso_for_point(a, b, lon, lat):
+    """Страна из пары, к которой относится точка (по bbox, иначе по близости)."""
+    for iso in (a, b):
+        rec = _country(iso)
+        if not rec:
+            continue
+        x0, y0, x1, y1 = rec["bbox"]
+        if x0 - 1.0 <= lon <= x1 + 1.0 and y0 - 1.0 <= lat <= y1 + 1.0:
+            return iso
+    best, best_d = None, 1e18
+    for iso in (a, b):
+        rec = _country(iso)
+        if not rec:
+            continue
+        lx, ly = rec.get("label") or ((rec["bbox"][0] + rec["bbox"][2]) / 2,
+                                      (rec["bbox"][1] + rec["bbox"][3]) / 2)
+        d = (lx - lon) ** 2 + (ly - lat) ** 2
+        if d < best_d:
+            best, best_d = iso, d
+    return best
+
+
+def _action_points(a, b, ctl, resolved, front_text=""):
+    """Все реальные точки боевых действий: контроль, бои, рубежи, названные во фронте места."""
+    by = {}
+
+    def add(lon, lat, iso, weight, kind, name=""):
+        if iso not in (a, b):
+            return
+        key = (round(float(lon), 3), round(float(lat), 3))
+        old = by.get(key)
+        if old is None or weight > old["weight"]:
+            by[key] = {"lon": float(lon), "lat": float(lat), "iso": iso,
+                       "weight": weight, "kind": kind, "name": name}
+
+    for e in resolved or []:
+        if e.get("kind") == "region" and e.get("row") and e.get("iso") in (a, b):
+            lon, lat = e["row"]["label"]
+            add(lon, lat, e["iso"], 4, "control", e.get("name") or "")
+        elif e.get("kind") == "city" and e.get("place") and e.get("iso") in (a, b):
+            p = e["place"]
+            add(p["lon"], p["lat"], e["iso"], 4, "control", e.get("name") or "")
+    for st in _battle_entries(a, b, ctl, resolved):
+        iso = _iso_for_point(a, b, st["lon"], st["lat"])
+        add(st["lon"], st["lat"], iso, 3 if st.get("kind") == "battle" else 2,
+            st.get("kind") or "battle", st.get("name") or "")
+    for lon, lat, name in _text_geo_points(front_text, a, b, limit=10):
+        iso = _iso_for_point(a, b, lon, lat)
+        add(lon, lat, iso, 1, "text", name)
+    return list(by.values())
+
+
+def _at_least_span(box, min_lon=6.0, min_lat=4.0):
+    lon0, lat0, lon1, lat1 = box
+    cx, cy = (lon0 + lon1) / 2, (lat0 + lat1) / 2
+    w, h = max(min_lon, lon1 - lon0), max(min_lat, lat1 - lat0)
+    return (cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
+
+
+def _text_country_focus(a, b, front_text=""):
+    """Упоминание страны во фронте — только запасной ориентир, если нет реальных точек боёв."""
+    text_norm = _norm_geo(front_text)
+    for iso in (a, b):
+        name_norm = _norm_geo(_name(iso))
+        stem = name_norm[:6] if len(name_norm) >= 6 else name_norm
+        if stem and ((len(stem) >= 4 and stem in text_norm) or
+                     (len(name_norm) >= 3 and name_norm in text_norm)):
+            return iso
+    return None
+
+
+
 
 
 def _theater_geometry(ra, rb, a, b, ctl, resolved, front_text=""):
-    """Выбрать кадр: активный театр, а не середина океана между столицами."""
+    """Выбрать кадр: все реальные точки боёв, а не середина океана и не просто упоминание страны."""
     adj = geo.relation(a, b) in ("border", "region", "near") if a and b else True
     gap = _capital_gap(a, b)
     far = (not adj) or gap > 6000
-    focused = _focus_geo_points(a, b, ctl, front_text)
+    actions = _action_points(a, b, ctl, resolved, front_text)
     cboxes = _control_boxes(resolved)
+    action_boxes = list(cboxes)
+    for ac in actions:
+        action_boxes.append((ac["lon"] - 1.5, ac["lat"] - 1.0,
+                             ac["lon"] + 1.5, ac["lat"] + 1.0))
 
     if ra and rb:
         box_a, box_b = tuple(ra["bbox"]), tuple(rb["bbox"])
@@ -1014,37 +1168,29 @@ def _theater_geometry(ra, rb, a, b, ctl, resolved, front_text=""):
         span_lon, span_lat = _bbox_span(combined)
         if span_lon <= 36 and span_lat <= 26:
             boxes = [combined]
-            # бои и контроль могут выходить за пределы пары стран — чуть расширяем кадр
-            boxes += [box for box in cboxes if _box_near(box, combined, 10)]
+            boxes += [box for box in cboxes if _box_near(box, combined, 12)]
+            boxes += [box for box in action_boxes if _box_near(box, combined, 14)]
             theater = b if _side_count(resolved, b) >= _side_count(resolved, a) else a
             return _pad_box(_union_boxes(boxes), 2.0, 1.6), theater, far, adj
-        # огромная пара (Россия ↔ Украина): показываем меньшую страну и пограничный театр
         small_rec = ra if (box_a and (not box_b or _bbox_span(box_a)[0] * _bbox_span(box_a)[1] <
                                       _bbox_span(box_b)[0] * _bbox_span(box_b)[1])) else rb
         small = tuple(small_rec["bbox"]) if small_rec else combined
         boxes = [small]
         boxes += [box for box in cboxes if _box_near(box, small, 14)]
+        boxes += [box for box in action_boxes if _box_near(box, small, 18)]
         shared = _shared_border(ra, rb) if ra and rb else []
         if shared:
             boxes.append(_union_boxes([(p[0], p[1], p[0], p[1]) for p in shared]))
-        boxes += [(lon, lat, lon, lat) for lon, lat, _n in focused if _box_near((lon, lat, lon, lat), small, 12)]
         theater = small_rec.get("iso") if small_rec else b
         return _pad_box(_union_boxes(boxes), 2.2, 1.8), theater, far, adj
 
-    # далёкая война: главный кадр — страна, где реально идут бои.
-    # приоритет: страна из текста фронта/контроля, затем меньшая страна, затем цель B.
-    counts = {x: _side_count(resolved, x) for x in (a, b) if x}
-    focus_iso = None
-    text_norm = _norm_geo(front_text)
-    for iso in (a, b):
-        name_norm = _norm_geo(_name(iso))
-        stem = name_norm[:6] if len(name_norm) >= 6 else name_norm
-        if stem and ((len(stem) >= 4 and stem in text_norm) or
-                     (len(name_norm) >= 3 and name_norm in text_norm)):
-            focus_iso = iso
-            break
+    # далёкая война: театр определяется по реальным control/боям/рубежам, а не по слову «Вьетнам»
+    scores = {}
+    for ac in actions:
+        scores[ac["iso"]] = scores.get(ac["iso"], 0.0) + ac["weight"]
+    focus_iso = max(scores, key=scores.get) if scores and max(scores.values()) else None
     if not focus_iso:
-        focus_iso = max(counts, key=counts.get) if counts and max(counts.values()) else None
+        focus_iso = _text_country_focus(a, b, front_text)
     small_rec = None
     for rec in (ra, rb):
         if not rec:
@@ -1054,41 +1200,13 @@ def _theater_geometry(ra, rb, a, b, ctl, resolved, front_text=""):
             small_rec = rec
     theater_rec = _country(focus_iso) if focus_iso and _country(focus_iso) else small_rec or rb or ra
     theater = theater_rec.get("iso") if theater_rec else (b or a)
+
+    if action_boxes:
+        boxes = list(action_boxes)
+        return _pad_box(_at_least_span(_union_boxes(boxes), 6.0, 4.0), 2.4, 1.8), theater, far, adj
+
     base = tuple(theater_rec["bbox"]) if theater_rec else _union_boxes([box_a, box_b])
-    boxes = [base]
-    boxes += [box for box in cboxes if _box_near(box, base, 12)]
-    boxes += [(lon, lat, lon, lat) for lon, lat, _n in focused if _box_near((lon, lat, lon, lat), base, 10)]
-    return _pad_box(_union_boxes(boxes), 2.4, 1.8), theater, far, adj
-
-    """Города/регионы, явно названные во фронте/боях — чтобы не терять район боёв."""
-    norm = _norm_geo(text)
-    if not norm:
-        return []
-    points, seen = [], set()
-    for iso in dict.fromkeys((a, b)):
-        for entry in _geo_index(iso):
-            for variant in entry.get("variants") or ():
-                if len(variant) < 4 or variant not in norm:
-                    continue
-                key = (entry["kind"], entry["iso"], entry["name"])
-                if key in seen:
-                    continue
-                seen.add(key)
-                if entry["kind"] == "city":
-                    p = entry["place"]
-                    points.append((float(p["lon"]), float(p["lat"]), entry["name"]))
-                else:
-                    row = entry["row"]
-                    points.append((float(row["label"][0]), float(row["label"][1]), entry["name"]))
-                break
-            if len(points) >= limit:
-                return points
-    return points
-
-    lon0, lat0, lon1, lat1 = bounds
-    mid = (lat0 + lat1) / 2
-    km = 111.32 * max(0.1, math.cos(math.radians(_clamp(mid, -80, 80)))) * max(1e-6, lon1 - lon0)
-    return km / max(1.0, proj.rect[2] - proj.rect[0])
+    return _pad_box(_at_least_span(base, 8.0, 5.0), 2.4, 1.8), theater, far, adj
 
 
 def _front_shift(proj, ra, rb, a, b, ctl):
@@ -1504,19 +1622,19 @@ def _paint_region(img, proj, rings, color, alpha=150, hatch=True, outline=None):
     return img
 
 
-def _draw_control_areas(img, proj, resolved):
+def _draw_control_areas(img, proj, resolved, a=None, b=None):
     """Закрасить именно области/города из вердикта. Своя территория не штрихуется."""
     from PIL import ImageDraw
     if not resolved:
         return img
     for e in resolved:
         side, iso = e.get("side"), e.get("iso")
-        if e.get("partial") and e.get("_geom"):
-            img = _paint_partial(img, e)
-            continue
+        own_iso = a if side == "A" else b
+        if e.get("partial"):
+            continue                                      # рисуем поверх линии фронта, чтобы 5-км отрезок был виден
         if e.get("kind") == "region" and e.get("row"):
             rings = e["row"].get("rings") or []
-            if iso != side:
+            if iso != own_iso:
                 img = _paint_region(img, proj, rings, _control_fill_color(side),
                                     alpha=238, hatch=True, outline=_control_edge_color(side))
             else:
@@ -1532,7 +1650,7 @@ def _draw_control_areas(img, proj, resolved):
                 continue
             od = ImageDraw.Draw(img, "RGBA")
             r = 20 if int(p.get("pop") or 0) >= 500000 else 15
-            if iso != side:
+            if iso != own_iso:
                 od.ellipse([x - r, y - r, x + r, y + r], fill=(*_control_fill_color(side), 230),
                            outline=(*_control_edge_color(side), 245), width=3)
                 od.line([(x - r * .7, y), (x + r * .7, y)], fill=(255, 235, 190, 230), width=2)
@@ -1564,7 +1682,7 @@ def _partial_geometry(size, proj, bounds, ra, rb, a, b, ctl, e):
         km = 0
     if km <= 0:
         return None
-    depth = max(4, min(90, int(round(km / max(.05, _km_per_px(proj, bounds))))))
+    depth = max(7, min(90, int(round(km / max(.05, _km_per_px(proj, bounds))))))
     side = e.get("side")
     attacker, defender = (ra, rb) if side == "A" else (rb, ra)
     if not attacker or not defender:
@@ -1580,7 +1698,32 @@ def _partial_geometry(size, proj, bounds, ra, rb, a, b, ctl, e):
     if p:
         focus = proj.xy(float(p["lon"]), float(p["lat"]))
     elif row:
-        focus = proj.xy(float(row["label"][0]), float(row["label"][1]))
+        lon, lat = row["label"]
+        # если в боях/рубежах назван город внутри этой области — полоса 5 км идёт у него,
+        # а не у географического центра всей области
+        raw_items = []
+        if isinstance(ctl.get("battles"), list):
+            raw_items += [it.get("place") if isinstance(it, dict) else it for it in ctl["battles"]]
+        if isinstance(ctl.get("reached"), list):
+            raw_items += list(ctl["reached"])
+        if isinstance(ctl.get("took"), dict):
+            for v in ctl["took"].values():
+                if isinstance(v, list):
+                    raw_items += list(v)
+        for raw in raw_items:
+            ent = _match_control_name(raw, a, b)
+            if not ent or ent.get("iso") != e.get("iso"):
+                continue
+            if ent.get("kind") == "city" and ent.get("place"):
+                pp = ent["place"]
+                parent = _region_for_point(e["iso"], float(pp["lon"]), float(pp["lat"]))
+                if parent is row:
+                    lon, lat = float(pp["lon"]), float(pp["lat"])
+                    break
+            elif ent.get("kind") == "region" and ent.get("row") is row:
+                lon, lat = row["label"]
+                break
+        focus = proj.xy(float(lon), float(lat))
     else:
         return None
     polys = []
@@ -1603,7 +1746,7 @@ def _partial_geometry(size, proj, bounds, ra, rb, a, b, ctl, e):
     imgpts = [proj.xy(*q) for q in border]
     if len(imgpts) >= 2:
         idx = min(range(len(imgpts)), key=lambda i: (imgpts[i][0] - focus[0]) ** 2 + (imgpts[i][1] - focus[1]) ** 2)
-        lo, hi = max(0, idx - 2), min(len(imgpts), idx + 3)
+        lo, hi = max(0, idx - 1), min(len(imgpts), idx + 2)
         seq = imgpts[lo:hi]
         for p1, p2 in zip(seq, seq[1:]):
             polys.append([p1, p2, (p2[0] + ux * depth, p2[1] + uy * depth),
@@ -1628,8 +1771,9 @@ def _partial_geometry(size, proj, bounds, ra, rb, a, b, ctl, e):
     zone = ImageChops.multiply(zone, clip)
     if not zone.getbbox():
         return None
-    cx = sum(p[0] for p in polys[0]) / len(polys[0])
-    cy = sum(p[1] for p in polys[0]) / len(polys[0])
+    allpts = [p for poly in polys for p in poly]
+    cx = sum(p[0] for p in allpts) / len(allpts)
+    cy = sum(p[1] for p in allpts) / len(allpts)
     return {"mask": zone, "polys": polys, "center": (int(cx), int(cy)), "depth": depth}
 
 
@@ -1663,7 +1807,7 @@ def _paint_partial(img, e):
                 d.line(list(poly) + [poly[0]], fill=(*_control_edge_color(e["side"]), 235), width=2)
     cx, cy = geom.get("center") or (0, 0)
     if cx and cy:
-        rr = max(6, min(18, int(geom.get("depth") or 6)))
+        rr = max(4, min(10, int(geom.get("depth") or 6) // 2))
         d = ImageDraw.Draw(img, "RGBA")
         d.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], outline=(*_control_edge_color(e["side"]), 220), width=2)
         d.line([(cx - rr * 1.4, cy), (cx + rr * 1.4, cy)], fill=(*_control_edge_color(e["side"]), 180), width=1)
@@ -1687,7 +1831,8 @@ def _control_masks(size, proj, ra, rb, resolved):
         if side not in masks:
             continue
         other = "B" if side == "A" else "A"
-        if e.get("iso") == side:
+        own_iso = (ra or {}).get("iso") if side == "A" else (rb or {}).get("iso")
+        if e.get("iso") == own_iso:
             continue
         if e.get("partial") and e.get("_geom"):
             mask = e["_geom"].get("mask")
@@ -1742,8 +1887,35 @@ def _draw_control_front(img, proj, masks, adjacent=True):
     return img, bbox
 
 
-def _battle_entries(a, b, ctl):
+def _battle_entries(a, b, ctl, resolved=None):
     out, seen = [], set()
+    partial = {(e.get("iso"), _norm_geo(e.get("name"))) for e in (resolved or []) if e.get("partial")}
+    partial_regions = {(e.get("iso"), id(e.get("row"))) for e in (resolved or [])
+                       if e.get("partial") and e.get("kind") == "region" and e.get("row")}
+
+    def is_partial(entry):
+        if (entry.get("iso"), _norm_geo(entry.get("name"))) in partial:
+            return True
+        if entry.get("kind") == "city" and entry.get("place"):
+            p = entry["place"]
+            parent = _region_for_point(entry.get("iso"), float(p["lon"]), float(p["lat"]))
+            return bool(parent and (entry.get("iso"), id(parent)) in partial_regions)
+        return False
+
+    def add(entry, kind, what="", result=""):
+        if entry["kind"] == "city":
+            p = entry["place"]
+            lon, lat = float(p["lon"]), float(p["lat"])
+        else:
+            row = entry["row"]
+            lon, lat = float(row["label"][0]), float(row["label"][1])
+        key = (round(lon, 3), round(lat, 3), entry["name"])
+        if key in seen:
+            return
+        seen.add(key)
+        out.append({"name": entry["name"], "lon": lon, "lat": lat, "kind": kind,
+                    "iso": entry["iso"], "what": what, "result": result})
+
     items = ctl.get("battles") if isinstance(ctl.get("battles"), list) else []
     for item in items:
         if isinstance(item, dict):
@@ -1754,39 +1926,25 @@ def _battle_entries(a, b, ctl):
         entry = _match_control_name(raw, a, b)
         if not entry:
             continue
-        if entry["kind"] == "city":
-            p = entry["place"]
-            lon, lat = float(p["lon"]), float(p["lat"])
-        else:
-            row = entry["row"]
-            lon, lat = float(row["label"][0]), float(row["label"][1])
-        key = (round(lon, 3), round(lat, 3), entry["name"])
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append({"name": entry["name"], "lon": lon, "lat": lat, "kind": "battle",
-                    "what": what, "result": result})
-    for key in ("reached", "took"):
-        vals = ctl.get(key)
-        if isinstance(vals, dict):
-            vals = sum((v for v in vals.values() if isinstance(v, list)), [])
-        if not isinstance(vals, list):
-            continue
+        add(entry, "battle", what, result)
+    vals = ctl.get("reached")
+    if isinstance(vals, list):
         for raw in vals:
             entry = _match_control_name(raw, a, b)
-            if not entry:
+            if not entry or is_partial(entry):
                 continue
-            if entry["kind"] == "city":
-                p = entry["place"]
-                lon, lat = float(p["lon"]), float(p["lat"])
-            else:
-                row = entry["row"]
-                lon, lat = float(row["label"][0]), float(row["label"][1])
-            k = (round(lon, 3), round(lat, 3), entry["name"])
-            if k not in seen:
-                seen.add(k)
-                out.append({"name": entry["name"], "lon": lon, "lat": lat, "kind": "reached",
-                            "what": "", "result": ""})
+            add(entry, "reached")
+    vals = ctl.get("took")
+    if isinstance(vals, dict):
+        for side, items in vals.items():
+            if not isinstance(items, list):
+                continue
+            own_iso = a if side == "A" else b
+            for raw in items:
+                entry = _match_control_name(raw, a, b)
+                if not entry or entry.get("iso") == own_iso or is_partial(entry):
+                    continue
+                add(entry, "reached")
     return out[:6]
 
 
@@ -1820,23 +1978,30 @@ def _draw_control_labels(draw, proj, resolved):
     for e in resolved or []:
         if n >= 14:
             break
-        if e.get("kind") == "region":
+        geom = e.get("_geom") if e.get("partial") else None
+        if geom and geom.get("center"):
+            x, y = geom["center"]
+        elif e.get("kind") == "region":
             if not e.get("row"):
                 continue
             lon, lat = e["row"]["label"]
-            text = f"{e['side']} · {_short(e.get('name') or 'область', 24)}"
+            x, y = proj.xy(lon, lat)
         elif e.get("place"):
             p = e["place"]
             lon, lat = float(p["lon"]), float(p["lat"])
-            text = f"{e['side']} · {_short(e.get('name') or 'город', 22)}"
+            x, y = proj.xy(lon, lat)
         else:
             continue
+        if e.get("kind") == "region":
+            text = f"{e['side']} · {_short(e.get('name') or 'область', 22)}"
+        else:
+            text = f"{e['side']} · {_short(e.get('name') or 'город', 20)}"
         if e.get("partial"):
             text += f" · ≈{int(e.get('advance_km') or 0)} км"
-        x, y = proj.xy(lon, lat)
         if not (MAP[0] + 16 < x < MAP[2] - 16 and MAP[1] + 16 < y < MAP[3] - 16):
             continue
-        if _label(draw, (x, y), text, _font(11, True), _control_edge_color(e["side"]),
+        ly = y - 26 if e.get("partial") and y > MAP[1] + 48 else y
+        if _label(draw, (x, ly), text, _font(11, True), _control_edge_color(e["side"]),
                   used, bg=(16, 20, 25)):
             n += 1
 
@@ -1880,8 +2045,8 @@ def _draw_offensive_arrows(draw, proj, ra, rb, a, b, ctl, adjacent):
     _pill(draw, (x + 12, y - 34), label, _font(12, True), color, bg=(10, 17, 26))
 
 
-def _draw_world_inset(img, a, b, theater=""):
-    """Вставка мира: где находятся стороны и откуда идёт экспедиционная война."""
+def _draw_world_inset(img, a, b, theater="", theater_iso=None):
+    """Вставка мира: где находятся стороны и активный театр. Без стрелки «кто на кого напал»."""
     from PIL import Image, ImageDraw
     x0, y0, x1, y1 = MAP[0] + 16, MAP[1] + 16, MAP[0] + 296, MAP[1] + 174
     panel = Image.new("RGBA", img.size, (0, 0, 0, 0))
@@ -1896,6 +2061,8 @@ def _draw_world_inset(img, a, b, theater=""):
             fill = (*A_FILL, 245)
         elif rec["iso"] == b:
             fill = (*B_FILL, 245)
+        elif theater_iso and rec["iso"] == theater_iso:
+            fill = (112, 92, 54, 235)
         for ring in rec["rings"]:
             pts = world.ring(ring)
             if len(pts) >= 3:
@@ -1903,19 +2070,25 @@ def _draw_world_inset(img, a, b, theater=""):
     try:
         pa = world.xy(*_capital(a)[:2])
         pb = world.xy(*_capital(b)[:2])
-        _dashed(pd, [pa, pb], (255, 209, 112, 220), width=2, dash=7, gap=5)
-        _arrow(pd, pa, pb, (255, 220, 137), width=3, head=9)
+        _dashed(pd, [pa, pb], (166, 185, 198, 120), width=1, dash=4, gap=5)
         pd.ellipse([pa[0] - 4, pa[1] - 4, pa[0] + 4, pa[1] + 4], fill=A_EDGE)
         pd.ellipse([pb[0] - 4, pb[1] - 4, pb[0] + 4, pb[1] + 4], fill=B_EDGE)
+        if theater_iso:
+            trec = _country(theater_iso)
+            if trec:
+                tx, ty = world.xy(*trec["label"])
+                for r in (9, 15):
+                    pd.ellipse([tx - r, ty - r, tx + r, ty + r], outline=(255, 214, 120, 230), width=2)
     except Exception:
         pass
     img = Image.alpha_composite(img, panel)
     d = ImageDraw.Draw(img, "RGBA")
-    _text(d, (x0 + 12, y0 + 6), "МИР · МАРШРУТ ВОЙНЫ", _font(12, True), GOLD)
-    _text(d, (x0 + 12, y1 - 20), _short(f"A {_name(a)}  →  B {_name(b)}", 42),
+    _text(d, (x0 + 12, y0 + 6), "МИР · СТОРОНЫ И ТЕАТР", _font(12, True), GOLD)
+    _text(d, (x0 + 12, y1 - 20), _short(f"A {_name(a)}  ↔  B {_name(b)}", 44),
           _font(10, True), WHITE)
-    if theater:
-        _text(d, (x1 - 10, y0 + 6), _short(theater, 16), _font(10, True), MUTED, anchor="ra")
+    tnote = f"театр: {theater}" if theater else ""
+    if tnote:
+        _text(d, (x1 - 10, y0 + 6), _short(tnote, 16), _font(10, True), MUTED, anchor="ra")
     return img
 
 
@@ -1934,9 +2107,9 @@ def _theater_marker_point(rec, front_text=""):
     return lon, lat
 
 
-def _draw_theater_marker(draw, proj, theater_iso, ctl, resolved, front_text="", far=False):
+def _draw_theater_marker(draw, proj, theater_iso, ctl, resolved, front_text="", far=False, battles=None):
     """Для далёкой войны без названных провинций показать сам район боевых действий."""
-    if not far or resolved:
+    if not far or resolved or battles:
         return
     rec = _country(theater_iso)
     if not rec:
@@ -1960,45 +2133,28 @@ def _draw_theater_marker(draw, proj, theater_iso, ctl, resolved, front_text="", 
            anchor="lm", bg=(45, 20, 10))
 
 
-def _draw_far_route(draw, proj, a, b, theater_iso, ctl, front_text=""):
-    """Показать, что далёкая война — экспедиционная: маршрут от стороны A/B к театру."""
-    if not theater_iso:
-        return
-    rec = _country(theater_iso)
-    if not rec:
-        return
-    atk = str(ctl.get("attacker") or "").upper()
-    if atk not in ("A", "B"):
-        atk = "A"
-    actor = a if atk == "A" else b
-    if not actor:
-        return
-    lon, lat = _theater_marker_point(rec, front_text)
-    end = proj.xy(lon, lat)
-    try:
-        ca = _capital(actor)
-        ct = _capital(theater_iso)
-        dlon = (float(ca[0]) - float(ct[0]) + 180) % 360 - 180
-    except Exception:
-        dlon = 1
-    sx = MAP[2] - 32 if dlon >= 0 else MAP[0] + 32
-    start = (sx, end[1])
-    _dashed(draw, [start, (end[0], end[1])], (255, 210, 126, 120), width=2, dash=10, gap=8)
-    _arrow(draw, (start[0] + (10 if sx < end[0] else -10), start[1]), end,
-           _control_edge_color(atk), width=3, head=12)
-    _pill(draw, (min(max(MAP[0] + 8, start[0] - 110), MAP[2] - 210), start[1] - 38),
-          f"{atk} · маршрут к театру", _font(11, True), _control_edge_color(atk), bg=(14, 20, 28))
-
-
 _COMBAT_WORDS_RE = re.compile(r"бой|бр[оа]н|наступ|атак|штурм|фронт|оборон|прорыв|боев", re.I)
 
 
-def _front_battle_entries(points, front_text=""):
+def _front_battle_entries(points, front_text="", a=None, b=None):
     if not points or not _COMBAT_WORDS_RE.search(str(front_text or "")):
         return []
+    pts = []
+    for lon, lat, name in points:
+        ent = _match_control_name(name, a, b) if (a and b) else None
+        kind = (ent or {}).get("kind") or ""
+        pts.append((0 if kind == "city" else 1, lon, lat, name))
+    pts.sort(key=lambda z: z[0])
+    out = []
+    for _pri, lon, lat, name in pts:
+        if any((lon - x) ** 2 + (lat - y) ** 2 < 2.0 ** 2 for x, y, _n in out):
+            continue
+        out.append((lon, lat, name))
+        if len(out) >= 4:
+            break
     return [{"name": name, "lon": lon, "lat": lat, "kind": "battle",
              "what": "упомянуто в сводке", "result": ""}
-            for lon, lat, name in points[:4]]
+            for lon, lat, name in out]
 
 
 def _draw_places(draw, proj, bounds, used, a, b, center=None):
@@ -2257,19 +2413,17 @@ def _expand_for_strikes(bounds, a, b, theater=None):
     if not pts:
         return bounds
     lon0, lat0, lon1, lat1 = bounds
+    orig_lon, orig_lat = lon1 - lon0, lat1 - lat0
     for lon, lat in pts:
-        # удар далеко за пределами театра (например, в метрополии агрессора) не должен
-        # растягивать карту до полумира — он останется в подписи/вставке
         if not _box_near((lon, lat, lon, lat), bounds, 16):
             continue
         lon0, lon1 = min(lon0, lon - 1.8), max(lon1, lon + 1.8)
         lat0, lat1 = min(lat0, lat - 1.5), max(lat1, lat + 1.5)
-    # не раздуваем карту до полумира, но позволяем увидеть весь театр удара
     span_lon, span_lat = lon1 - lon0, lat1 - lat0
-    if span_lon > 42:
+    if span_lon > 42 and orig_lon <= 42:
         mid = (lon0 + lon1) / 2
         lon0, lon1 = mid - 21, mid + 21
-    if span_lat > 28:
+    if span_lat > 28 and orig_lat <= 28:
         mid = (lat0 + lat1) / 2
         lat0, lat1 = mid - 14, mid + 14
     return lon0, lat0, lon1, lat1
@@ -2289,12 +2443,15 @@ def build(w: dict):
     if not ra and not rb:
         return _fallback(w)
     ctl = _control(w)
+    owned_a, owned_b = set(world.territories(a)), set(world.territories(b))
     resolved, unresolved = _resolve_control(a, b, ctl)
+    resolved = _filter_owned(resolved, owned_a, owned_b, a, b)
     resolved = _partial_entries(a, b, ctl, resolved, str(w.get("front") or ""))
-    battles = _battle_entries(a, b, ctl)
+    resolved = _filter_owned(resolved, owned_a, owned_b, a, b)
+    battles = _battle_entries(a, b, ctl, resolved)
     focus_points = _focus_geo_points(a, b, ctl, str(w.get("front") or ""))
     if not battles:
-        battles = _front_battle_entries(focus_points, str(w.get("front") or ""))
+        battles = _front_battle_entries(focus_points, str(w.get("front") or ""), a, b)
     aspect = (MAP[2] - MAP[0]) / max(1, (MAP[3] - MAP[1]))
     bounds, theater_iso, is_far, adjacent = _theater_geometry(
         ra, rb, a, b, ctl, resolved, str(w.get("front") or ""))
@@ -2314,12 +2471,15 @@ def build(w: dict):
     al = world.war_allies()
     pair = al.get(f"{a}|{b}") or al.get(f"{b}|{a}") or {}
     allies_a, allies_b = set(pair.get("a") or []), set(pair.get("b") or [])
-    owned_a, owned_b = set(world.territories(a)), set(world.territories(b))
     img, visible = _draw_land(img, proj, bounds, a, b, allies_a, allies_b, owned_a, owned_b)
-    img = _draw_control_areas(img, proj, resolved)
+    img = _draw_control_areas(img, proj, resolved, a, b)
     img, region_labels = _draw_regions(img, proj, a, b)
     masks = _control_masks(img.size, proj, ra, rb, resolved)
     img, front_bbox = _draw_control_front(img, proj, masks, adjacent)
+    # частичные плацдармы — поверх линии фронта, иначе 5-км отрезок теряется под жёлтой линией
+    for e in resolved:
+        if e.get("partial") and e.get("_geom"):
+            img = _paint_partial(img, e)
     d = ImageDraw.Draw(img, "RGBA")
 
     # названия морей — чтобы карта читалась как географическая
@@ -2415,9 +2575,7 @@ def build(w: dict):
     # подписи реальных областей/городов из контроля вердикта
     img = _draw_battle_entries(img, proj, battles)
     d = ImageDraw.Draw(img, "RGBA")
-    _draw_theater_marker(d, proj, theater_iso, ctl, resolved, str(w.get("front") or ""), is_far)
-    if is_far:
-        _draw_far_route(d, proj, a, b, theater_iso, ctl, str(w.get("front") or ""))
+    _draw_theater_marker(d, proj, theater_iso, ctl, resolved, str(w.get("front") or ""), is_far, battles)
     _draw_control_labels(d, proj, resolved)
     if front_bbox:
         _pill(d, (MAP[0] + 18, MAP[3] - 30), "ЖЁЛТАЯ ЛИНИЯ — ЛИНИЯ СОПРИКОСНОВЕНИЯ",
@@ -2427,7 +2585,7 @@ def build(w: dict):
     img, strike_info = _draw_strikes(img, proj, bounds, a, b)
     d = ImageDraw.Draw(img, "RGBA")
     if show_inset:
-        img = _draw_world_inset(img, a, b, theater_name)
+        img = _draw_world_inset(img, a, b, theater_name, theater_iso)
         d = ImageDraw.Draw(img, "RGBA")
 
     # компас и масштаб
@@ -2443,7 +2601,7 @@ def build(w: dict):
     d.rounded_rectangle([lx0, ly0, lx1, ly1], radius=9, fill=(6, 14, 24, 225), outline=(74, 105, 120, 220), width=1)
     _text(d, (lx0 + 16, ly0 + 11), "ЛЕГЕНДА", _font(16, True), GOLD)
     front_item = (GOLD, "линия соприкосновения", "граница зон контроля") if adjacent else \
-        (GOLD, "экспедиционный театр", "маршрут — во вставке")
+        (GOLD, "экспедиционный театр", "стороны и район — во вставке")
     items = [(A_EDGE, f"A · {_short(na, 16)}", "своя территория A"), (B_EDGE, f"B · {_short(nb, 16)}", "своя территория B"),
              front_item, (CAP, "столица", "звезда"),
              (A_FILL, "оккупировано", "цвет + штриховка"), ((255, 166, 86), "бои", "эпизоды из вердикта")]
@@ -2510,8 +2668,18 @@ def build(w: dict):
             for s in strike_info[-3:])
         strike_line = "ЯДЕРНЫЕ УДАРЫ: " + strike_line
     control = ctl if isinstance(ctl, dict) else {}
-    ca = ", ".join(str(x) for x in (control.get("A") or [])[:6]) or "—"
-    cb = ", ".join(str(x) for x in (control.get("B") or [])[:6]) or "—"
+    def _ctrl_names(side):
+        vals = []
+        for e in resolved:
+            if e.get("side") != side:
+                continue
+            name = str(e.get("name") or "").strip()
+            if e.get("partial"):
+                name += f" (≈{int(e.get('advance_km') or 0)} км)"
+            if name and name not in vals:
+                vals.append(name)
+        return ", ".join(vals[:6]) or "—"
+    ca, cb = _ctrl_names("A"), _ctrl_names("B")
     unresolved_txt = ""
     if any(unresolved.values()):
         unresolved_txt = "не сопоставлено: " + "; ".join(
@@ -2542,7 +2710,12 @@ def build(w: dict):
              f"🧭 <b>Фронт:</b> {esc(_short(front_txt, 110))}",
              f"📈 <b>{esc(shift_txt)}</b>"]
     if ca != "—" or cb != "—":
-        lines.append(f"🏴 <b>Контроль:</b> A — {esc(_short(ca, 60))}; B — {esc(_short(cb, 60))}")
+        parts = []
+        if ca != "—":
+            parts.append(f"A — {esc(_short(ca, 60))}")
+        if cb != "—":
+            parts.append(f"B — {esc(_short(cb, 60))}")
+        lines.append("🏴 <b>Контроль:</b> " + "; ".join(parts))
     if unresolved_txt:
         lines.append(f"⚠️ {esc(_short(unresolved_txt, 100))}")
     if ctl.get("advance_km"):
