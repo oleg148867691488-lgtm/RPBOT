@@ -112,6 +112,11 @@ async def run_action(bot, user, iso: str, text: str, chat_id: int = None, thread
         await db.arun(society.observe, iso, text)
     except Exception:
         log.exception("Не удалось обновить законы/мобилизацию из действия")
+    try:
+        import un
+        await un.auto_observe(bot, [iso], text, user)
+    except Exception:
+        log.exception("Не удалось обработать действие для ООН")
     cur_note = ""
     try:
         import currencies

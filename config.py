@@ -53,6 +53,28 @@ DONATION_URL = os.getenv(
     f"https://app.tonkeeper.com/transfer/{DONATION_TON_ADDRESS}" if DONATION_TON_ADDRESS else "",
 ).strip()
 
+# Автопроверка донатов в TON: бот сам смотрит входящие переводы на кошелёк.
+# Комментарий к переводу содержит личный код пользователя (RP-XXXXXX) — по нему донат привязывается к игроку.
+# Публичный Toncenter работает без ключа (лимит ~1 запрос/сек); TONCENTER_API_KEY не обязателен, но надёжнее.
+TONCENTER_API_URL = os.getenv("TONCENTER_API_URL", "https://toncenter.com/api/v2").strip().rstrip("/")
+TONCENTER_API_KEY = os.getenv("TONCENTER_API_KEY", "").strip()
+TONAPI_URL = os.getenv("TONAPI_URL", "https://tonapi.io/v2").strip().rstrip("/")
+DONATION_AUTOCHECK = os.getenv("DONATION_AUTOCHECK", "on").strip().lower() not in ("off", "0", "false", "no")
+DONATION_POLL_SEC = max(15, _int("DONATION_POLL_SEC", 60))
+DONATION_MIN_TON = max(0.0, _float("DONATION_MIN_TON", 0.0))   # 0 — принимать любой положительный перевод
+# Учёт суммы донатов: TON-курс фиксируется на момент подтверждения перевода (USD-эквивалент).
+DONOR_TIER_USD = max(0.0, _float("DONOR_TIER_USD", 7.0))       # порог $7: квота 10 автоновостей/день + ежедневный автопост
+TON_USD_RATE = _float("TON_USD_RATE", 0.0)                     # 0 — брать курс из API; >0 — жёстко зафиксировать
+TON_USD_FALLBACK = max(0.1, _float("TON_USD_FALLBACK", 5.0))   # если API курса недоступен
+TON_PRICE_URL = os.getenv("TON_PRICE_URL", "https://api.coingecko.com/api/v3/simple/price").strip()
+TON_PRICE_TTL = max(60, _int("TON_PRICE_TTL", 600))
+# Автоновости: обычная квота и квота для донатеров от $7; ежедневный автопост в этом окне по Москве.
+AUTONEWS_BASE_QUOTA = max(0, _int("AUTONEWS_BASE_QUOTA", 5))
+AUTONEWS_TIER_QUOTA = max(0, _int("AUTONEWS_TIER_QUOTA", 10))
+AUTONEWS_LLM_TIMEOUT = max(10.0, min(60.0, _float("AUTONEWS_LLM_TIMEOUT", 30.0)))
+AUTONEWS_DAILY_HOUR = max(0, min(23, _int("AUTONEWS_DAILY_HOUR", 12)))
+AUTONEWS_DAILY_ENABLED = os.getenv("AUTONEWS_DAILY_ENABLED", "on").strip().lower() not in ("off", "0", "false", "no")
+
 # Чат для сбора фактов (запасной вариант, если не сохранён через /savechat)
 FACTS_CHAT_ID = _int("FACTS_CHAT_ID", 0)
 
@@ -87,6 +109,9 @@ GEMINI_WAR_THINKING = os.getenv("GEMINI_WAR_THINKING", "")   # low | medium | hi
 # Вердикт по войне не должен ждать нейросеть минутами: общий дедлайн и фора военной модели до запуска запасной цепочки.
 WAR_LLM_TIMEOUT = max(20.0, min(120.0, _float("WAR_LLM_TIMEOUT", 90.0)))   # максимум ожидания ответа ИИ на вердикт войны (сек)
 WAR_FAST_GRACE = max(0.0, min(30.0, _float("WAR_FAST_GRACE", 10.0)))     # сколько ждать военную Gemini, прежде чем подключить быструю запасную
+# Быстрое подробное описание боёв после основного вердикта: короткий промпт + быстрая модель, отдельный лимит времени.
+WAR_DETAIL_ENABLED = os.getenv("WAR_DETAIL_ENABLED", "on").strip().lower() not in ("off", "0", "false", "no")
+WAR_DETAIL_TIMEOUT = max(5.0, min(45.0, _float("WAR_DETAIL_TIMEOUT", 20.0)))
 
 # === OLLAMA (веб-поиск) ===
 OLLAMA_KEY = os.getenv("OLLAMA_KEY")

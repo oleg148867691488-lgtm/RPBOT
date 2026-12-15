@@ -134,12 +134,21 @@ def describe_for(iso: str) -> str:
                 lines.append(f"Блок «{b['name']}» распался или не работает: защиты от него у {_name(iso)} больше нет.")
     if not lines:
         lines.append("Ни в одном военном блоке не состоит.")
-    lines.append("ООН работает: можно обратиться в Совбез." if un_active() else "ООН в этом мире не работает: апеллировать некуда.")
+    if not un_active():
+        lines.append("ООН в этом мире не работает: апеллировать некуда.")
+    else:
+        try:
+            import un
+            left = iso in un.left_members()
+        except Exception:
+            left = False
+        lines.append("Страна вышла из ООН: апеллировать в Совбез нельзя." if left
+                     else "ООН работает: можно обратиться в Совбез.")
     return "\n".join(lines)
 
 
 def un_active() -> bool:
-    return db.get_setting("un_active", "on") != "off"
+    return db.get_setting("un_collapsed", "off") != "on" and db.get_setting("un_active", "on") != "off"
 
 
 def players_of(iso: str) -> list:
@@ -448,6 +457,8 @@ async def bloc_command(update, context):
             await safe_reply(msg, f"🇺🇳 ООН сейчас: <b>{'работает' if un_active() else 'не работает'}</b>. Изменить: <code>/bloc un on|off</code>")
             return
         await db.arun(db.set_setting, "un_active", "on" if val in ("on", "вкл") else "off")
+        if val in ("on", "вкл"):
+            await db.arun(db.set_setting, "un_collapsed", "off")
         await safe_reply(msg, "🇺🇳 Готово: ООН " + ("работает." if val in ("on", "вкл") else "не работает, апеллировать некуда."))
         return
     if act == "create":

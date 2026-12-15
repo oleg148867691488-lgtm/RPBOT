@@ -188,9 +188,9 @@ async def _notify_staff(bot, text: str, markup=None) -> list:
     return sent
 
 
-async def _publish(bot, html: str) -> bool:
+async def _publish(bot, html: str, kind: str = "world") -> bool:
     from events import publish
-    return await publish(bot, html)
+    return await publish(bot, html, notify_kind=kind)
 
 
 async def _blurb(prompt: str, fallback: str) -> str:
@@ -278,7 +278,7 @@ async def declare(bot, a: str, b: str, kind: str = "free") -> tuple:
         lines.append(f"🙅 Отказались вступать: {nm(ra + rb)}")
     if pa or pb:
         lines.append(f"🎮 Союзники-игроки решают сами: {nm(pa + pb)}")
-    await _publish(bot, "\n".join(lines))
+    await _publish(bot, "\n".join(lines), kind="war")
     try:
         import un
         await un.on_war(bot, b, a, reason)
@@ -384,7 +384,7 @@ async def annex(bot, w: str, l: str, announce: bool = True) -> bool:
         log.exception("Не удалось сбросить кэш экономики после аннексии")
     if announce:
         await _publish(bot, f"🎭 <b>🏴 Аннексия</b>\n━━━━━━━━━━━━━━━━\n<b>{esc(_name(w))}</b> присоединила <b>{esc(_name(l))}</b>."
-                            f"\n<i>Страна больше не участвует в событиях мира.</i>")
+                            f"\n<i>Страна больше не участвует в событиях мира.</i>", kind="war")
     return True
 
 
@@ -426,7 +426,7 @@ async def _front_news(bot, x, y, st):
     lead = x if st["score"] > 0.15 else y if st["score"] < -0.15 else None
     fb = (f"На фронте перевес у {_name(lead)}." if lead else "Бои идут с переменным успехом, ни одна из сторон не берёт верх.")
     text = await _blurb(f"Сводка с войны {_name(x)} против {_name(y)}. " + (f"Перевес у {_name(lead)}." if lead else "Паритет."), fb)
-    await _publish(bot, f"🎭 <b>⚔️ Фронт</b>\n━━━━━━━━━━━━━━━━\n<b>{esc(_name(x))}</b> ↔ <b>{esc(_name(y))}</b>\n<blockquote>{esc(text)}</blockquote>")
+    await _publish(bot, f"🎭 <b>⚔️ Фронт</b>\n━━━━━━━━━━━━━━━━\n<b>{esc(_name(x))}</b> ↔ <b>{esc(_name(y))}</b>\n<blockquote>{esc(text)}</blockquote>", kind="war")
 
 
 async def _simulate(bot):
@@ -455,16 +455,16 @@ async def _simulate(bot):
                 text = f"Мирный договор: {_name(l)} признала поражение и стала вассалом страны {_name(w)}."
                 await db.arun(_end_persist, x, y, w, rp.get("year"), text)
                 await db.arun(set_vassal, l, w)
-                await _publish(bot, f"🎭 <b>👑 Вассалитет</b>\n━━━━━━━━━━━━━━━━\n{esc(text)}")
+                await _publish(bot, f"🎭 <b>👑 Вассалитет</b>\n━━━━━━━━━━━━━━━━\n{esc(text)}", kind="war")
             else:
                 text = f"Мирный договор: {_name(l)} признала поражение в войне с {_name(w)}."
                 await db.arun(_end_persist, x, y, w, rp.get("year"), text)
-                await _publish(bot, f"🎭 <b>🕊 Мир</b>\n━━━━━━━━━━━━━━━━\n{esc(text)}")
+                await _publish(bot, f"🎭 <b>🕊 Мир</b>\n━━━━━━━━━━━━━━━━\n{esc(text)}", kind="war")
             return
         if age_h > 36 and random.random() < 0.03:
             text = f"Перемирие: {_name(x)} и {_name(y)} прекратили огонь."
             await db.arun(_end_persist, x, y, None, rp.get("year"), text)
-            await _publish(bot, f"🎭 <b>🕊 Перемирие</b>\n━━━━━━━━━━━━━━━━\n{esc(text)}")
+            await _publish(bot, f"🎭 <b>🕊 Перемирие</b>\n━━━━━━━━━━━━━━━━\n{esc(text)}", kind="war")
             return
         if now - st["last_post"] > UPDATE_EVERY and random.random() < 0.5:
             st["last_post"] = now

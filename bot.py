@@ -25,6 +25,8 @@ from telegram.ext import (
 import commands as cmd
 import config as C
 import themes
+import donorperks
+import autonews
 import database as db
 import events
 import agency
@@ -122,17 +124,22 @@ async def post_init(app: Application):
         BotCommand("menu", "Главное меню"),
         BotCommand("help", "Помощь"),
         BotCommand("theme", "Темы оформления"),
+        BotCommand("notify", "Уведомления об упоминаниях (донат)"),
+        BotCommand("mentions", "Архив упоминаний (донат)"),
+        BotCommand("autonews", "Автоновости про свою страну (5/10 в день)"),
         BotCommand("verdict", "Вердикт по ситуации"),
         BotCommand("otvet", "Ответ страны на любое обращение"),
         BotCommand("info", "Сводка по стране"),
         BotCommand("top", "Топ стран"),
+        BotCommand("occupied", "Занятые страны: кто ими управляет"),
+        BotCommand("newcountries", "Новые и сгенерированные страны"),
         BotCommand("vs", "Сравнить две страны"),
         BotCommand("news", "Мировые новости"),
         BotCommand("market", "Биржа"),
         BotCommand("economy", "Экономика страны и рейтинги"),
         BotCommand("resource", "Ресурсы, цены и месторождения"),
         BotCommand("project", "Оценка стоимости и срока проекта"),
-        BotCommand("un", "ООН: голосования и панель"),
+        BotCommand("un", "ООН: голосования, резолюции и панель"),
         BotCommand("nuclear", "Ядерный проект и арсенал"),
         BotCommand("nukecode", "Подтвердить запуск кодом из лички"),
         BotCommand("experiments", "Экспериментальные проекты страны"),
@@ -167,12 +174,23 @@ async def post_init(app: Application):
         app.bot_data["keepalive_task"] = asyncio.create_task(keepalive())
         log.info("Keep-alive включён: %s", C.KEEPALIVE_URL)
     app.bot_data["events_task"] = asyncio.create_task(events.scheduler(app.bot))
+    app.bot_data["donation_task"] = asyncio.create_task(themes.donation_scheduler(app.bot))
+    app.bot_data["autonews_task"] = asyncio.create_task(autonews.scheduler(app.bot))
+    try:
+        moved = await db.arun(themes.backfill_donor_totals)
+        if moved:
+            log.info("Учтены старые донаты для уровней: %d перевод(ов)", moved)
+    except Exception:
+        log.exception("Не удалось досчитать старые суммы донатов")
+    if C.DONATION_TON_ADDRESS:
+        log.info("Автопроверка донатов TON: %s (интервал %s с, вкл=%s)",
+                 C.DONATION_TON_ADDRESS, C.DONATION_POLL_SEC, C.DONATION_AUTOCHECK)
     me = await app.bot.get_me()
     log.info("✅ RP Bot запущен как @%s", me.username)
 
 
 async def post_shutdown(app: Application):
-    for name in ("keepalive_task", "events_task"):
+    for name in ("keepalive_task", "events_task", "donation_task", "autonews_task"):
         task = app.bot_data.get(name)
         if task:
             task.cancel()
@@ -233,6 +251,8 @@ def main():
     app.add_handler(CommandHandler("help", cmd.help_command))
     app.add_handler(CommandHandler("timeline", ui.timeline_command))
     app.add_handler(CommandHandler("vs", ui.vs_command))
+    app.add_handler(CommandHandler(["occupied", "busycountries"], ui.occupied_command))
+    app.add_handler(CommandHandler(["newcountries", "newstates"], ui.new_countries_command))
     app.add_handler(CommandHandler("op", gc.op_command))
     app.add_handler(CommandHandler(["action", "do"], gc.action_command))
     app.add_handler(CommandHandler("terror", gc.terror_command))
@@ -319,6 +339,9 @@ def main():
     app.add_handler(CommandHandler(["owner", "owners"], adminpanel.owner_command))
     app.add_handler(CommandHandler("theme", themes.command))
     app.add_handler(CommandHandler("donor", themes.donor_command))
+    app.add_handler(CommandHandler(["notify", "notifications"], donorperks.notify_command))
+    app.add_handler(CommandHandler(["mentions", "mentionlog"], donorperks.mentions_command))
+    app.add_handler(CommandHandler(["autonews", "autonews_write"], autonews.autonews_command))
     app.add_handler(CommandHandler("orgs", players.orgs_command))
     app.add_handler(CommandHandler("clearorg", players.clearorg_command))
     app.add_handler(CommandHandler("delorg", players.delorg_command))
@@ -371,6 +394,7 @@ def main():
     app.add_handler(CallbackQueryHandler(players.callback, pattern=r"^pl:"))
     app.add_handler(CallbackQueryHandler(adminpanel.callback, pattern=r"^ap:"))
     app.add_handler(CallbackQueryHandler(peace.callback, pattern=r"^pc:"))
+    app.add_handler(CallbackQueryHandler(autonews.callback, pattern=r"^anw:"))
     app.add_handler(CallbackQueryHandler(anketa.callback, pattern=r"^an:"))
     app.add_handler(CallbackQueryHandler(blocs.callback, pattern=r"^bl:"))
     app.add_handler(CallbackQueryHandler(persons.callback, pattern=r"^pd:"))

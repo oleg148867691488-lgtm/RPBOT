@@ -600,8 +600,10 @@ async def _send_photos(bot, chat_id: int, thread_id: int, photos: list, html_tex
     return False
 
 
-async def publish(bot, html_text: str, chat_id: int = None, thread_id: int = 0, skip_market: bool = False, photo=None, reply_markup=None) -> bool:
-    """photo — ссылка на одно фото или список ссылок (тогда уйдёт альбом); reply_markup — кнопки под новостью."""
+async def publish(bot, html_text: str, chat_id: int = None, thread_id: int = 0, skip_market: bool = False, photo=None,
+                  reply_markup=None, notify_kind: str = "world") -> bool:
+    """photo — ссылка на одно фото или список ссылок (тогда уйдёт альбом); reply_markup — кнопки под новостью.
+    notify_kind — тип уведомления донатерам: world | war."""
     is_world = chat_id is None
     if chat_id is None:
         chat_id, thread_id = world_target()
@@ -616,6 +618,11 @@ async def publish(bot, html_text: str, chat_id: int = None, thread_id: int = 0, 
         if is_world:
             import worldhooks
             worldhooks.schedule(bot, html_text, skip_market)  # рынок, референдумы и вассалитет реагируют на новость
+            try:
+                import donorperks
+                donorperks.schedule(bot, html_text, kind=notify_kind, html_text=html_text)
+            except Exception:
+                log.exception("Не удалось запланировать уведомления донатерам о новости")
         return True
     except Exception as e:
         log.warning("Не удалось опубликовать событие: %s", e)

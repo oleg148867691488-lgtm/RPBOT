@@ -31,6 +31,7 @@ TOGGLES = {            # ключ → (подпись, настройка, зн�
     "ac": ("🔐 Доступ в личке", "access_on", "on"),
     "al": ("🚪 Автовыход из чужих чатов", "autoleave", "on"),
     "as": ("🔒 Автосекретность", "auto_secret", "off"),
+    "dc": ("💸 Автодонаты", "donation_autocheck", "on" if C.DONATION_AUTOCHECK else "off"),
 }
 BACK = [B("◀️ Панель", callback_data="ow:home")]
 

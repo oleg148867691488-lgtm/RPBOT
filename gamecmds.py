@@ -156,6 +156,24 @@ async def un_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     iso = world.mycountry(user.id)
     args = context.args or []
     sub = args[0].lower() if args else ""
+    if sub in ("cancel", "отмена"):
+        context.user_data.pop("pending_un_resolution", None)
+        await safe_reply(msg, "❎ Создание резолюции ООН отменено.")
+        return
+    if sub in ("resolution", "резолюция", "propose", "предложить"):
+        if not iso:
+            await safe_reply(msg, "🏳️ Сначала выбери страну: <code>/mycountry Россия</code>")
+            return
+        res_text = " ".join(args[1:]).strip()
+        if res_text:
+            context.user_data.pop("pending_un_resolution", None)
+            await un.resolution_from_text(update, context, res_text)
+            return
+        if un.can_propose(user.id):
+            context.user_data["pending_un_resolution"] = (msg.chat.id, time.time())
+        text_screen, markup = un.propose_screen(user.id)
+        await safe_reply(msg, text_screen, reply_markup=markup)
+        return
     if sub in ("vote", "голос", "голосовать", "г"):
         if not iso:
             await safe_reply(msg, "🏳️ Сначала выбери страну: <code>/mycountry Россия</code>")
@@ -189,7 +207,7 @@ async def un_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         await safe_reply(msg, f"🇺🇳 Обращение принято. Голосование <b>#{vote['id']}</b> открыто.\n\n" + un.panel_text(iso))
         return
-    await safe_reply(msg, un.panel_text(iso), reply_markup=un.vote_keyboard(un.latest_open()))
+    await safe_reply(msg, un.panel_text(iso), reply_markup=un.panel_keyboard(un.latest_open()))
 
 
 async def economy_command(update: Update, context: ContextTypes.DEFAULT_TYPE):

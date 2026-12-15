@@ -134,6 +134,7 @@ async def home_screen(user):
     lines += ["", "<i>Выбери раздел 👇</i>", dev_line()]
     rows = [
         [B("🌍 Страны", callback_data="ui:cs:0"), B("🏆 Топы", callback_data="ui:top")],
+        [B("🗺 Занятые страны", callback_data="ui:busy:0"), B("🆕 Новые страны", callback_data="ui:newc:0")],
         [B("📰 Новости", callback_data="ui:nw:a:0"), B("📈 Биржа", callback_data="ui:mk")],
         [B("🌡 Напряжённость", callback_data="ui:tn"), B("🛡 Моя страна", callback_data="ui:mc")],
         [B("🕵️ Операции", callback_data="ui:op"), B("⚖️ Вердикт", callback_data="ui:vd")],
@@ -141,10 +142,12 @@ async def home_screen(user):
                callback_data="ow:home")]] if panel else []),
         [B("🏛 Экономика", callback_data="ui:ec"), B("🇺🇳 ООН", callback_data="ui:un")],
         [B("🕴 Агентство", callback_data="ag:h"), B("📅 Время РП", callback_data="ui:rp")],
-        [B("📖 Помощь", callback_data="ui:hp")],
+        [B("📰 Автоновости", callback_data="anw:home"), B("📖 Помощь", callback_data="ui:hp")],
         [B(f"{theme['emoji'] if theme_key != 'classic' else '🎨'} Тема", callback_data="ui:th"),
          B("💸 Пожертвовать", callback_data="ui:don")],
     ]
+    if is_dev or themes.is_donor(user.id):
+        rows.append([B("🔔 Уведомления", callback_data="ui:ntf")])
     if is_staff(user.id):
         rows.append([B("🛠 Админ-панель", callback_data="ui:ad")])
     return "\n".join(lines), kb(*rows)
@@ -188,6 +191,129 @@ async def top_screen(m: str, n: int, y: int):
     return "\n".join(lines), kb(*metric_rows, count_row, year_row, HOME)
 
 
+async def _player_nicks(bot, uids: list) -> str:
+    """Ники игроков для меню занятых стран (без падений, если Telegram недоступен)."""
+    import players
+    nicks = []
+    for uid in uids[:3]:
+        try:
+            nicks.append(await players.who(bot, int(uid)))
+        except Exception:
+            nicks.append(f"id{uid}")
+    if len(uids) > 3:
+        nicks.append(f"… ещё {len(uids) - 3}")
+    return ", ".join(nicks)
+
+
+def _occupied_by_code() -> dict:
+    """{код страны/организации/персонажа: [id игроков]}."""
+    out = {}
+    raw = world._load("mycountry", {}) or {}
+    if not isinstance(raw, dict):
+        return out
+    for uid, code in raw.items():
+        if code:
+            try:
+                out.setdefault(str(code), []).append(int(uid))
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+async def occupied_screen(bot, page: int = 0):
+    """Меню занятых стран: кто какой страной/организацией/персонажем управляет."""
+    import players
+    by_code = _occupied_by_code()
+    items = sorted(by_code.items(), key=lambda kv: players.label(kv[0]).lower())
+    per = 10
+    pages = max(1, (len(items) + per - 1) // per)
+    page = min(max(page, 0), pages - 1)
+    lines = [hdr("🗺", "Занятые страны", f"всего занято: {len(items)} · стр. {page + 1}/{pages}"), ""]
+    if not items:
+        lines.append("Пока никто не занял ни одной страны или организации.")
+    for code, uids in items[page * per:(page + 1) * per]:
+        label = players.label(code)
+        if not (label.startswith("🏢") or label.startswith("👤")):
+            label = "🌍 " + label
+        nicks = await _player_nicks(bot, uids)
+        lines.append(f"• {esc(label)} — {esc(nicks)}")
+    if len(items) > per:
+        lines += ["", "<i>Листай страницы кнопками ниже.</i>"]
+    nav = []
+    if page > 0:
+        nav.append(B("◀️", callback_data=f"ui:busy:{page - 1}"))
+    nav.append(B(f"{page + 1}/{pages}", callback_data=f"ui:busy:{page}"))
+    if page < pages - 1:
+        nav.append(B("▶️", callback_data=f"ui:busy:{page + 1}"))
+    rows = [nav] if nav else []
+    rows.append([B("🆕 Новые страны", callback_data="ui:newc:0"), B("🌍 Страны", callback_data="ui:cs:0")])
+    rows.append(HOME)
+    return "\n".join(lines), kb(*rows)
+
+
+async def new_countries_screen(bot, page: int = 0):
+    """Меню новых/сгенерированных стран (не организации и не персонажи)."""
+    import json
+    import persons
+    import players
+    import worldbank as wb
+    by_code = _occupied_by_code()
+    custom = wb.custom_countries()
+    seen = {}
+    for key, code in custom.items():
+        if not code or code in seen or players.is_org(code) or persons.is_person(code):
+            continue
+        seen[code] = ISO_RU.get(code) or (str(key)[:1].upper() + str(key)[1:])
+    parents = {}
+    try:
+        for pair in json.loads(db.get_setting("geo_custom") or "[]"):
+            if isinstance(pair, list) and len(pair) >= 2:
+                parents[pair[0]] = pair[1]
+    except (ValueError, TypeError):
+        pass
+    items = sorted(seen.items(), key=lambda kv: kv[1].lower())
+    per = 10
+    pages = max(1, (len(items) + per - 1) // per)
+    page = min(max(page, 0), pages - 1)
+    lines = [hdr("🆕", "Новые страны", f"сгенерировано/добавлено: {len(items)} · стр. {page + 1}/{pages}"), ""]
+    if not items:
+        lines.append("Пока новых или сгенерированных стран нет.")
+        lines.append("<i>Их создают через /addcountry, референдумы, анкеты и ИИ-события.</i>")
+    for code, name in items[page * per:(page + 1) * per]:
+        nicks = await _player_nicks(bot, by_code.get(code, []))
+        tail = f" — {esc(nicks)}" if nicks else " — <i>свободна</i>"
+        parent = parents.get(code)
+        if parent:
+            tail += f" · <i>родитель: {esc(ISO_RU.get(parent, parent))}</i>"
+        lines.append(f"• <b>{esc(name)}</b>{tail}")
+    if len(items) > per:
+        lines += ["", "<i>Листай страницы кнопками ниже.</i>"]
+    nav = []
+    if page > 0:
+        nav.append(B("◀️", callback_data=f"ui:newc:{page - 1}"))
+    nav.append(B(f"{page + 1}/{pages}", callback_data=f"ui:newc:{page}"))
+    if page < pages - 1:
+        nav.append(B("▶️", callback_data=f"ui:newc:{page + 1}"))
+    rows = [nav] if nav else []
+    rows.append([B("🗺 Занятые страны", callback_data="ui:busy:0"), B("🌍 Страны", callback_data="ui:cs:0")])
+    rows.append(HOME)
+    return "\n".join(lines), kb(*rows)
+
+
+async def occupied_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Команда /occupied — меню занятых стран."""
+    themes.use_for(update.effective_user.id)
+    text, markup = await occupied_screen(context.bot, 0)
+    await safe_reply(update.effective_message, text, reply_markup=markup)
+
+
+async def new_countries_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Команда /newcountries — меню новых/сгенерированных стран."""
+    themes.use_for(update.effective_user.id)
+    text, markup = await new_countries_screen(context.bot, 0)
+    await safe_reply(update.effective_message, text, reply_markup=markup)
+
+
 async def countries_screen(page: int):
     names = normal_tag_names(await db.arun(db.get_all_tags))
     per = 8
@@ -206,7 +332,8 @@ async def countries_screen(page: int):
         nav.append(B("◀️", callback_data=f"ui:cs:{page - 1}"))
     if page < pages - 1:
         nav.append(B("▶️", callback_data=f"ui:cs:{page + 1}"))
-    return text, kb(*rows, nav, HOME)
+    return text, kb(*rows, nav, [B("🗺 Занятые", callback_data="ui:busy:0"),
+                                 B("🆕 Новые", callback_data="ui:newc:0")], HOME)
 
 
 async def tag_screen(h: str, staff: bool):
@@ -300,15 +427,7 @@ async def resources_screen(user):
 async def un_screen(user):
     import un
     iso = world.mycountry(user.id)
-    vote = un.latest_open()
-    markup = None
-    if vote and un.active():
-        vid = int(vote.get("id", 0))
-        markup = M([[B("✅ За", callback_data=f"un:v:{vid}:yes"),
-                     B("❌ Против", callback_data=f"un:v:{vid}:no"),
-                     B("⚪ Воздержаться", callback_data=f"un:v:{vid}:abstain")],
-                    [B("🔄 Обновить", callback_data="ui:un"), B("🏠 Меню", callback_data="ui:home")]])
-    return un.panel_text(iso), markup or kb([B("🔄 Обновить", callback_data="ui:un"), B("🏠 Меню", callback_data="ui:home")])
+    return un.panel_text(iso), un.panel_keyboard(un.latest_open())
 
 
 def rp_screen():
@@ -388,6 +507,7 @@ IMPORT_TEXT = (
 # =====================================================================
 
 async def menu_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data.pop("pending_un_resolution", None)
     text, markup = await home_screen(update.effective_user)
     await safe_reply(update.effective_message, text, reply_markup=markup)
 
@@ -397,6 +517,8 @@ async def ui_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     p = (q.data or "").split(":")
     kind = p[1] if len(p) > 1 else "home"
     user = q.from_user
+    if kind != "unp":
+        context.user_data.pop("pending_un_resolution", None)
     themes.use_for(user.id)
     staff = is_staff(user.id)
 
@@ -435,8 +557,8 @@ async def ui_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         themes.use_for(user.id)
         text, markup = themes.theme_screen(user.id)
         if not ok:
-            text = ("❌ Эта тема недоступна. Темы открываются донатерам после подтверждения "
-                    "разработчиком (или разработчику доступны все).\n\n" + text)
+            text = ("❌ Эта тема недоступна. Темы открываются донатерам после подтверждения доната "
+                    "(автоматически по коду в комментарии или разработчиком).\n\n" + text)
         await edit_html(q, text, markup)
 
     elif kind == "don":
@@ -460,6 +582,25 @@ async def ui_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text, markup = await un_screen(user)
         await edit_html(q, text, markup)
 
+    elif kind == "unp":
+        import un
+        if un.can_propose(user.id):
+            context.user_data["pending_un_resolution"] = (
+                q.message.chat.id if getattr(q, "message", None) else user.id, time.time())
+        text, markup = un.propose_screen(user.id)
+        await edit_html(q, text, markup)
+
+    elif kind == "ntf":
+        import donorperks
+        if len(p) > 3 and p[2] == "t":
+            await db.arun(donorperks.toggle_kind, user.id, p[3])
+            text, markup = donorperks.notify_screen(user.id)
+        elif len(p) > 2 and p[2] == "log":
+            text, markup = donorperks.mentions_screen(user.id)
+        else:
+            text, markup = donorperks.notify_screen(user.id)
+        await edit_html(q, text, markup)
+
     elif kind == "top":
         rp = get_rp_datetime()
         m = p[2] if len(p) > 2 and p[2] in METRICS else "g"
@@ -472,6 +613,14 @@ async def ui_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif kind == "cs":
         text, markup = await countries_screen(int(p[2]) if len(p) > 2 and p[2].isdigit() else 0)
+        await edit_html(q, text, markup)
+
+    elif kind == "busy":
+        text, markup = await occupied_screen(context.bot, int(p[2]) if len(p) > 2 and p[2].isdigit() else 0)
+        await edit_html(q, text, markup)
+
+    elif kind == "newc":
+        text, markup = await new_countries_screen(context.bot, int(p[2]) if len(p) > 2 and p[2].isdigit() else 0)
         await edit_html(q, text, markup)
 
     elif kind == "ct":

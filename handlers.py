@@ -234,6 +234,11 @@ async def save_fact_from_message(update: Update, context: ContextTypes.DEFAULT_T
         except Exception:
             log.exception("Не удалось обновить законы/мобилизацию")
         try:
+            import un
+            await un.auto_observe(context.bot, tags, fact_text, user)
+        except Exception:
+            log.exception("Не удалось обработать новость ООН")
+        try:
             import currencies
             rec = await currencies.auto_observe(tags, fact_text, user.id)
             if rec:
@@ -241,6 +246,12 @@ async def save_fact_from_message(update: Update, context: ContextTypes.DEFAULT_T
                                       f"{esc(rec.get('name') or '')}. Смотри <code>/currency</code>; откат поста уберёт её.")
         except Exception:
             log.exception("Не удалось добавить валюту из новости")
+    if added and not nrp:
+        try:
+            import donorperks
+            donorperks.schedule_fact(context.bot, tags, fact_text, author_id=user.id, is_world=is_world)
+        except Exception:
+            log.exception("Не удалось запланировать уведомления донатерам о факте")
     if nrp:
         await db.arun(db.inc_nrp, user.id)
         warning = f"🚨 <b>NRP:</b> {esc(nrp)}" + ("\n<i>Пост не принят: для этого игрока усиленная проверка.</i>" if strict else "")
@@ -553,6 +564,14 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data.pop("pending_news_idea", None)
         from gamecmds import newsidea_from_text
         await newsidea_from_text(update, context, text)
+        return
+
+    pur = context.user_data.get("pending_un_resolution")       # (chat_id, время): текст резолюции ООН
+    if (isinstance(pur, tuple) and len(pur) >= 2 and pur[0] == msg.chat.id
+            and time.time() - float(pur[1]) < 600 and not text.startswith("#")):
+        context.user_data.pop("pending_un_resolution", None)
+        from un import resolution_from_text
+        await resolution_from_text(update, context, text)
         return
 
     pd = context.user_data.get("peace_demand")                # (offer_id, время): требования к миру

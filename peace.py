@@ -203,7 +203,7 @@ async def finish_peace(bot, offer: dict, by_uid: int = 0) -> str:
     try:
         from events import publish
         await db.arun(_end_war_sync, offer["a"], offer["b"], text, get_rp_datetime().get("year"))
-        await publish(bot, text)
+        await publish(bot, text, notify_kind="war")
         await _notify(bot, offer["from"], text)
         await _notify(bot, offer["to"], text)
     except Exception:
