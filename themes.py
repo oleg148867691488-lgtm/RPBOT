@@ -50,6 +50,7 @@ _CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 _CODE_RE = re.compile(r"^RP-[A-Z0-9]{6}$")
 _TX_USED_LIMIT = 500
 _TON_API_TIMEOUT = 12.0
+_last_check_info = {}
 _cur = ContextVar("ui_theme", default="classic")
 
 
@@ -388,6 +389,7 @@ async def _fetch_ton_transactions(limit: int = 50) -> list:
             item = _normalize_toncenter_tx(raw)
             if item:
                 out.append(item)
+        _last_check_info.update({"provider": "toncenter", "errors": [], "at": time.time()})
         return out
     except Exception as e:
         errors.append(f"toncenter: {type(e).__name__}: {e}")
@@ -401,9 +403,11 @@ async def _fetch_ton_transactions(limit: int = 50) -> list:
             item = _normalize_tonapi_tx(raw)
             if item:
                 out.append(item)
+        _last_check_info.update({"provider": "tonapi", "errors": [], "at": time.time()})
         return out
     except Exception as e:
         errors.append(f"tonapi: {type(e).__name__}: {e}")
+    _last_check_info.update({"provider": "", "errors": errors, "at": time.time()})
     log.warning("Автопроверка донатов: не удалось получить TON-переводы (%s)", "; ".join(errors))
     return []
 
@@ -422,13 +426,71 @@ def _codes_by_code() -> dict:
     return out
 
 
+def _comment_fallback_maps():
+    """Запасное сопоставление перевода без кода: @ник или ID из комментария."""
+    by_nick, known = {}, set()
+    names = world._load("player_names", {}) or {}
+    if isinstance(names, dict):
+        for uid_s, rec in names.items():
+            if not isinstance(rec, dict):
+                continue
+            try:
+                uid = int(uid_s)
+            except (TypeError, ValueError):
+                continue
+            known.add(uid)
+            uname = str(rec.get("u") or "").strip().lower().lstrip("@")
+            if uname:
+                by_nick[uname] = uid
+    reqs = _read_map("donation_requests")
+    for uid_s, rec in reqs.items():
+        try:
+            uid = int(uid_s)
+        except (TypeError, ValueError):
+            continue
+        known.add(uid)
+        if isinstance(rec, dict):
+            uname = str(rec.get("username") or "").strip().lower().lstrip("@")
+            if uname:
+                by_nick[uname] = uid
+    for uid_s in (world._load("mycountry", {}) or {}):
+        try:
+            known.add(int(uid_s))
+        except (TypeError, ValueError):
+            continue
+    return by_nick, known
+
+
+def _match_uid(comment: str, by_code: dict, by_nick: dict = None, known_ids=None):
+    """Вернуть (uid, способ): code | nick | id или (None, '')."""
+    norm = _norm_code(comment or "")
+    for code_norm, candidate in by_code.items():
+        if code_norm and code_norm in norm:
+            return candidate, "code"
+    low = (comment or "").lower()
+    if by_nick:
+        for m in re.finditer(r"@([a-z0-9_]{3,})", low):
+            uid = by_nick.get(m.group(1))
+            if uid:
+                return uid, "nick"
+    if known_ids:
+        for m in re.finditer(r"\b(\d{5,15})\b", comment or ""):
+            uid = int(m.group(1))
+            if uid in known_ids:
+                return uid, "id"
+    return None, ""
+
+
 def _process_donations(transactions: list, usd_rate: float = None) -> list:
-    """Сверить переводы с кодами, учесть суммы в TON/USD и подтвердить донаты."""
+    """Сверить переводы с кодами (или @ником/ID в комментарии), учесть TON/USD и подтвердить донаты."""
     by_code = _codes_by_code()
-    if not by_code or not transactions:
+    if not transactions:
         return []
     used = _read_map("donation_tx_used")
     donors = donor_ids()
+    by_nick, known_ids = _comment_fallback_maps()
+    if not by_code and not by_nick and not known_ids:
+        return []
     min_nano = int(float(getattr(C, "DONATION_MIN_TON", 0.0) or 0.0) * 10 ** 9)
     rate = float(usd_rate or getattr(C, "TON_USD_FALLBACK", 5.0) or 5.0)
     threshold = float(getattr(C, "DONOR_TIER_USD", 7.0) or 0.0)
@@ -443,13 +505,7 @@ def _process_donations(transactions: list, usd_rate: float = None) -> list:
             continue
         if value <= 0 or (min_nano and value < min_nano):
             continue
-        norm = _norm_code(tx.get("comment") or "")
-        uid = None
-        if norm:
-            for code_norm, candidate in by_code.items():
-                if code_norm in norm:
-                    uid = candidate
-                    break
+        uid, method = _match_uid(tx.get("comment") or "", by_code, by_nick, known_ids)
         if not uid:
             continue
         ton = value / 10 ** 9
@@ -459,7 +515,8 @@ def _process_donations(transactions: list, usd_rate: float = None) -> list:
         total_usd = float(rec.get("usd") or 0.0)
         was_donor = uid in donors
         used[tx_hash] = {"uid": uid, "ts": int(tx.get("utime") or 0) or time.time(), "value": value,
-                         "usd": usd, "counted": True, "source": str(tx.get("source") or "")[:100],
+                         "usd": usd, "counted": True, "match": method,
+                         "source": str(tx.get("source") or "")[:100],
                          "comment": str(tx.get("comment") or "")[:200]}
         changed = True
         if not was_donor:
@@ -467,7 +524,8 @@ def _process_donations(transactions: list, usd_rate: float = None) -> list:
             donors.add(uid)
         matched.append({"uid": uid, "tx": tx_hash, "value": value, "ton": round(ton, 6),
                         "usd": usd, "new": not was_donor, "total_usd": round(total_usd, 2),
-                        "utime": int(tx.get("utime") or 0), "comment": str(tx.get("comment") or ""),
+                        "match": method, "utime": int(tx.get("utime") or 0),
+                        "comment": str(tx.get("comment") or ""),
                         "tier": 1 if threshold > 0 and total_usd >= threshold else 0,
                         "tier_up": threshold > 0 and total_usd >= threshold and prev_usd < threshold})
     if changed:
@@ -534,14 +592,23 @@ async def _notify_auto_success(bot, ev: dict):
 
 
 async def check_donations(bot=None, force: bool = False) -> list:
-    """Найти новые TON-переводы с кодами и автоматически открыть донатерам темы."""
+    """Найти новые TON-переводы с кодами/@ником/ID и автоматически подтвердить донаты."""
     if not C.DONATION_TON_ADDRESS:
         return []
     if not force and not autocheck_enabled():
         return []
-    if not _read_map("donation_codes"):
+    if not _read_map("donation_codes") and not _read_map("donation_requests"):
+        _last_check_info.update({"provider": "", "errors": [], "tx_count": 0, "samples": [],
+                                 "checked_at": time.time(), "skipped": "нет кодов и заявок"})
         return []
     txs = await _fetch_ton_transactions(50)
+    _last_check_info.update({
+        "tx_count": len(txs),
+        "checked_at": time.time(),
+        "samples": [{"ton": round(int(t.get("value") or 0) / 10 ** 9, 4),
+                     "comment": str(t.get("comment") or "")[:140],
+                     "utime": int(t.get("utime") or 0)} for t in txs[:5]],
+    })
     if not txs:
         return []
     rate = await ton_usd_rate()
@@ -658,7 +725,9 @@ def donate_screen(viewer_id: int):
     if is_open:
         lines.append("✅ Доступ к темам уже открыт — нажми «🎨 Темы».\n")
     if C.DONATION_TON_ADDRESS:
-        lines += ["TON-кошелёк разработчика:", f"<code>{esc(C.DONATION_TON_ADDRESS)}</code>", ""]
+        lines += ["TON-кошелёк разработчика:", f"<code>{esc(C.DONATION_TON_ADDRESS)}</code>"]
+        lines.append("🔎 Автопроверка: " + ("✅ включена" if autocheck_enabled() else "⚪ выключена"))
+        lines.append("")
     code = payment_code(viewer_id) if (C.DONATION_TON_ADDRESS and autocheck_enabled()) else ""
     perks = [
         "Донат открывает:",
@@ -860,18 +929,41 @@ async def donor_command(update, context):
         if not C.DONATION_TON_ADDRESS:
             await safe_reply(msg, "❌ TON-кошелёк не задан (<code>DONATION_TON_ADDRESS</code>).")
             return
-        if not _read_map("donation_codes"):
-            await safe_reply(msg, "ℹ️ Пока никто не открывал экран доната — кодов для проверки нет.")
+        if not _read_map("donation_codes") and not _read_map("donation_requests"):
+            await safe_reply(msg, "ℹ️ Пока нет ни кодов донатов, ни заявок — проверять нечего. "
+                                  "Игрок должен открыть «💸 Пожертвовать» или нажать «✅ Я задонатил».")
             return
         matched = await check_donations(context.bot, force=True)
         if not matched:
-            await safe_reply(msg, "🔍 Проверил TON-кошелёк: новых переводов с кодами не найдено.")
+            info = dict(_last_check_info)
+            lines = ["🔍 Проверил TON-кошелёк: новых совпадений нет.",
+                     f"Кошелёк: <code>{esc(C.DONATION_TON_ADDRESS)}</code>",
+                     f"API: {esc(info.get('provider') or 'не ответил')} · "
+                     f"переводов получено: {info.get('tx_count', '—')} · "
+                     f"кодов в базе: {len(_read_map('donation_codes'))} · "
+                     f"авторежим: {'вкл' if autocheck_enabled() else 'выкл'}"]
+            errs = info.get("errors") or []
+            if errs:
+                lines.append("⚠️ Ошибки API: " + esc("; ".join(errs)[:400]))
+            samples = info.get("samples") or []
+            if samples:
+                lines.append("\n<b>Последние входящие переводы:</b>")
+                for s in samples[:5]:
+                    lines.append(f"• {s.get('ton')} TON · комментарий: {esc(s.get('comment') or '—')}")
+                lines.append("\n<i>Если в переводе нет кода RP-XXXXXX, @ника или ID — автопроверка не знает, "
+                             "кому его засчитать. Подтверди вручную или попроси игрока указать код.</i>")
+            else:
+                lines.append("<i>API не видит входящих переводов на этот кошелёк. Проверь "
+                             "<code>DONATION_TON_ADDRESS</code> и что перевод был именно на него "
+                             "(и прошёл в блокчейне).</i>")
+            await safe_reply(msg, "\n".join(lines))
             return
         lines = [f"✅ <b>Автоподтверждено донатов: {len(matched)}</b>"]
         for ev in matched:
             lines.append(f"• <code>{ev['uid']}</code> — {ev['value'] / 10 ** 9:g} TON ≈ ${float(ev.get('usd') or 0):.2f}"
                          f" · всего ${float(ev.get('total_usd') or 0):.2f}"
-                         f"{' · 💎' if ev.get('tier') else ''} · <code>{esc(str(ev['tx'])[:16])}…</code>")
+                         f"{' · 💎' if ev.get('tier') else ''} · "
+                         f"{esc(ev.get('match') or 'code')} · <code>{esc(str(ev['tx'])[:16])}…</code>")
         await safe_reply(msg, "\n".join(lines))
         return
     ids = sorted(donor_ids())
