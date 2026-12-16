@@ -159,6 +159,15 @@ def _map_key(w: dict) -> str:
     except Exception:
         pass
     try:
+        side_a, side_b = str(w.get("a") or "").upper(), str(w.get("b") or "").upper()
+        data["_terr"] = [sorted(world.territories(side_a)), sorted(world.territories(side_b))]
+        vass = world._load("vassals", {})
+        if isinstance(vass, dict):
+            data["_vass"] = sorted(f"{v}:{s}" for v, s in vass.items()
+                                   if str(s or "").upper() in (side_a, side_b))
+    except Exception:
+        pass
+    try:
         return json.dumps(data, ensure_ascii=False, sort_keys=True)
     except Exception:
         return str(data)

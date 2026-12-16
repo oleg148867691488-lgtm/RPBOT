@@ -96,6 +96,10 @@ def _compile(d: dict) -> list:
     return [(_kw_pattern(k), v) for k, v in sorted(d.items(), key=lambda kv: -len(kv[0]))]
 
 
+def _compile_weighted(d: dict) -> list:
+    return [(len(k), _kw_pattern(k), v) for k, v in sorted(d.items(), key=lambda kv: -len(kv[0]))]
+
+
 COUNTRIES.update({
     "британия": "GBR", "бутан": "BTN", "непал": "NPL", "монголия": "MNG", "афганистан": "AFG", "ирак": "IRQ",
     "сирия": "SYR", "ливан": "LBN", "иордания": "JOR", "йемен": "YEM", "оман": "OMN", "катар": "QAT", "кувейт": "KWT",
@@ -214,13 +218,59 @@ COUNTRIES.update({
     'палестина': 'PSE',
     'руанда': 'RWA',
 })
-_COUNTRY_PATTERNS = _compile(COUNTRIES)
+import histcountries
+
+_COUNTRY_PATTERNS = _compile_weighted(COUNTRIES)
 _INDICATOR_PATTERNS = _compile(INDICATORS)
+# исторические страны/клики: алиас -> код, активен в диапазоне лет
+_HIST_PATTERNS = []
+_seen_hist_alias = set()
+for _code, _hname, _hy0, _hy1, _aliases in histcountries.HIST_COUNTRIES:
+    for _alias in _aliases or ():
+        _key = str(_alias or "").strip().lower()
+        if not _key or _key in COUNTRIES or _key in _seen_hist_alias:
+            continue
+        _seen_hist_alias.add(_key)
+        _HIST_PATTERNS.append((len(_key), _kw_pattern(_key), _code, int(_hy0 or 0), int(_hy1 or 9999)))
+_pattern_cache = {}
 
 
-def find_country(text: str):
+def _country_year(text: str, year=None) -> int:
+    if year is not None:
+        try:
+            return int(year or 0)
+        except (TypeError, ValueError):
+            return 0
+    m = re.search(r"\((1[89]\d{2}|20\d{2})\)", text or "")
+    if m:
+        try:
+            return int(m.group(1))
+        except ValueError:
+            pass
+    try:
+        from rptime import get_rp_datetime
+        return int(get_rp_datetime().get("year") or 0)
+    except Exception:
+        return 0
+
+
+def _country_patterns_for(year: int) -> list:
+    key = int(year or 0)
+    cached = _pattern_cache.get(key)
+    if cached is not None:
+        return cached
+    items = list(_COUNTRY_PATTERNS)
+    for wlen, pat, code, y0, y1 in _HIST_PATTERNS:
+        if not key or y0 <= key <= y1:
+            items.append((wlen, pat, code))
+    items.sort(key=lambda item: -item[0])
+    _pattern_cache[key] = items
+    return items
+
+
+def find_country(text: str, year=None):
     t = (text or "").lower()
-    for pat, iso in _COUNTRY_PATTERNS:
+    for _w, pat, iso in _country_patterns_for(_country_year(text, year)):
         if pat.search(t):
             return iso
     return None
@@ -380,6 +430,9 @@ ISO_RU.update(NEW_NAMES)
 for _iso, _n in list(ISO_RU.items()):                   # «Южная корея» → «Южная Корея»
     if " " in _n and _iso not in NEW_NAMES and _n == _n.capitalize():
         ISO_RU[_iso] = " ".join(w.capitalize() for w in _n.split())
+for _code, _hname, _hy0, _hy1, _aliases in histcountries.HIST_COUNTRIES:
+    if _code not in ISO_RU and _hname:
+        ISO_RU[_code] = _hname
 
 # (подпись, код, тип, что лучше: high/low)
 VS_METRICS = [
@@ -394,11 +447,11 @@ VS_METRICS = [
 ]
 
 
-def find_countries(text: str) -> list:
-    """Все страны из текста в порядке упоминания: ['RUS', 'USA']."""
+def find_countries(text: str, year=None) -> list:
+    """Все страны из текста в порядке упоминания: ['RUS', 'USA']. С учётом исторических стран эпохи."""
     t = (text or "").lower()
     taken, found = [], []
-    for pat, iso in _COUNTRY_PATTERNS:  # длинные ключи первыми
+    for _w, pat, iso in _country_patterns_for(_country_year(text, year)):  # длинные ключи первыми
         for m in pat.finditer(t):
             if any(not (m.end() <= a or m.start() >= b) for a, b in taken):
                 continue
@@ -447,7 +500,11 @@ def _rebuild():
     global _COUNTRY_PATTERNS
     merged = dict(COUNTRIES)
     merged.update(_custom)
-    _COUNTRY_PATTERNS = _compile(merged)
+    _COUNTRY_PATTERNS = _compile_weighted(merged)
+    try:
+        _pattern_cache.clear()
+    except Exception:
+        pass
 
 
 def _label(name: str) -> str:

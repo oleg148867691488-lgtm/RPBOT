@@ -145,6 +145,67 @@ HIST_ERA_BOUNDS = ((1907, 1900), (1919, 1914), (1929, 1920), (1937, 1930), (1944
 # в карте 1930 года в датасете нет полигона СССР/России — берём его из соседней карты 1938 года
 HIST_BORROW = {1930: (1938, ("RUS",))}
 
+# Зависимые территории/колонии: historical-basemaps хранит их отдельными полигонами
+# («Eritrea (Italy)», «Italian Somaliland», «Libya (IT)» и т.п.). Определяем владельца,
+# чтобы на карте они закрашивались цветом метрополии, а не нейтральным серым.
+_DEP_SUFFIX_TO_ISO = {
+    "it": "ITA", "italy": "ITA", "italian": "ITA",
+    "gb": "GBR", "uk": "GBR", "britain": "GBR", "great britain": "GBR", "british raj": "GBR",
+    "england": "GBR", "british": "GBR",
+    "france": "FRA", "french": "FRA", "belgium": "BEL", "belgian": "BEL",
+    "portugal": "PRT", "portuguese": "PRT", "spain": "ESP", "spanish": "ESP",
+    "netherlands": "NLD", "dutch": "NLD", "japan": "JPN", "japanese": "JPN",
+    "usa": "USA", "united states": "USA", "american": "USA",
+    "denmark": "DNK", "danish": "DNK", "norway": "NOR", "norwegian": "NOR",
+    "sweden": "SWE", "swedish": "SWE", "soviet union": "RUS", "ussr": "RUS", "russia": "RUS",
+    "germany": "DEU", "german": "DEU", "turkey": "TUR", "turkish": "TUR",
+}
+_DEP_PREFIX_TO_ISO = {
+    "italian": "ITA", "british": "GBR", "french": "FRA", "portuguese": "PRT",
+    "spanish": "ESP", "dutch": "NLD", "belgian": "BEL", "american": "USA",
+    "japanese": "JPN", "danish": "DNK", "norwegian": "NOR", "swedish": "SWE",
+    "soviet": "RUS", "german": "DEU", "turkish": "TUR", "australian": "AUS",
+    "canadian": "CAN", "south african": "ZAF",
+}
+_HIST_DEP_CODES = {
+    "H_ITALIAN_SOMALILAND": "ITA", "H_BRITISH_SOMALILAND": "GBR",
+    "H_FRENCH_SOMALILAND": "FRA",
+}
+# современные зависимые территории Natural Earth (метрополия)
+_MODERN_DEPENDENCIES = {
+    "GRL": "DNK", "FRO": "DNK", "PRI": "USA", "GUM": "USA", "ASM": "USA", "MNP": "USA",
+    "VIR": "USA", "AIA": "GBR", "BMU": "GBR", "VGB": "GBR", "CYM": "GBR", "FLK": "GBR",
+    "GIB": "GBR", "MSR": "GBR", "SHN": "GBR", "TCA": "GBR", "PCN": "GBR", "IOT": "GBR",
+    "SGS": "GBR", "WLF": "FRA", "PYF": "FRA", "NCL": "FRA", "SPM": "FRA", "ATF": "FRA",
+    "BLM": "FRA", "MAF": "FRA", "ABW": "NLD", "CUW": "NLD", "SXM": "NLD", "BES": "NLD",
+    "COK": "NZL", "NIU": "NZL", "TKL": "NZL", "HMD": "AUS", "NFK": "AUS", "CXR": "AUS",
+    "CCK": "AUS",
+}
+
+
+def _dep_owner(iso: str, name: str = "", era: int = 0) -> str:
+    """ISO метрополии для зависимой территории/колонии (или пустая строка)."""
+    iso = str(iso or "").upper()
+    if era:
+        if iso in _HIST_DEP_CODES:
+            return _HIST_DEP_CODES[iso]
+        if era <= 1938 and iso in ("ERI", "LBY"):
+            return "ITA"                 # итальянские Эритрея и Ливия до 1940-х
+    elif iso in _MODERN_DEPENDENCIES:
+        return _MODERN_DEPENDENCIES[iso]
+    nm = str(name or "").strip()
+    m = re.search(r"\(([^()]+)\)\s*$", nm)
+    if m:
+        tok = m.group(1).strip().casefold().replace("-", " ")
+        code = _DEP_SUFFIX_TO_ISO.get(tok)
+        if code:
+            return code
+    low = nm.casefold()
+    for prefix, code in sorted(_DEP_PREFIX_TO_ISO.items(), key=lambda kv: -len(kv[0])):
+        if low == prefix or low.startswith(prefix + " "):
+            return code
+    return ""
+
 
 # координаты столиц для читаемых маркеров; если страны нет — берём центр страны
 CAPITAL_COORDS = {
@@ -195,6 +256,10 @@ HIST_NAME_RU = {
     "empire of japan": "Японская империя", "german empire": "Германская империя",
     "british raj": "Британская Индия", "dutch east indies": "Голландская Ост-Индия",
     "french indo china": "Французский Индокитай",
+    "eritrea": "Эритрея", "eritrea (italy)": "Эритрея (Италия)",
+    "italian somaliland": "Итальянское Сомали", "british somaliland": "Британское Сомали",
+    "french somaliland": "Французское Сомали", "ethiopia (italy)": "Эфиопия (Италия)",
+    "libya (it)": "Ливия (Италия)", "libya (italy)": "Ливия (Италия)",
 }
 
 
@@ -340,7 +405,8 @@ def _neo_geo():
             label = (float(lx), float(ly)) if lx is not None and ly is not None else ((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2)
         except (TypeError, ValueError):
             label = ((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2)
-        rec = {"iso": iso, "name": name, "rings": clean, "main": main, "bbox": bb, "label": label}
+        rec = {"iso": iso, "name": name, "rings": clean, "main": main, "bbox": bb, "label": label,
+               "owner": _dep_owner(iso, str(props.get("NAME") or name or ""), 0)}
         old = out.get(iso)
         if not old or _ring_area(main) > _ring_area(old["main"]):
             out[iso] = rec
@@ -376,19 +442,28 @@ def _geo_for(era: int):
         iso = str(feat.get("iso") or "").upper()
         if not iso:
             continue
-        rec = grouped.setdefault(iso, {"name": str(feat.get("name") or iso), "rings": []})
+        nm = str(feat.get("name") or iso)
+        rec = grouped.setdefault(iso, {"name": nm, "names": [], "rings": []})
+        if nm and nm not in rec["names"]:
+            rec["names"].append(nm)
         rec["rings"].extend(feat.get("rings") or [])
     out = {}
     for iso, item in grouped.items():
         rec = _make_geo_rec(iso, _hist_rec_name(iso, item["name"]), item["rings"])
         if rec:
+            owner = ""
+            for nm in item.get("names") or [item["name"]]:
+                owner = _dep_owner(iso, nm, era)
+                if owner:
+                    break
+            rec["owner"] = owner
             out[iso] = rec
     if era in HIST_BORROW:
         src_era, isos = HIST_BORROW[era]
         src = _geo_for(src_era)
         for iso in isos:
             if iso not in out and iso in src:
-                out[iso] = src[iso]
+                out[iso] = dict(src[iso])
     if not out:
         log.warning("Историческая карта %s пуста — беру современную", era)
         return _neo_geo()
@@ -406,6 +481,74 @@ def _country(iso):
     if not rec and _map_year.get():
         rec = _neo_geo().get(iso)
     return rec
+
+
+def _game_owned(iso: str) -> set:
+    """Свои территории страны в игре: она сама + аннексии + вассалы."""
+    out = set()
+    try:
+        out.update(world.territories(iso))
+    except Exception:
+        pass
+    try:
+        vass = world._load("vassals", {})
+        if isinstance(vass, dict):
+            out.update(v for v, s in vass.items() if str(s or "").upper() == str(iso or "").upper())
+    except Exception:
+        pass
+    iso = str(iso or "").upper()
+    if iso:
+        out.add(iso)
+    return {str(x or "").upper() for x in out if str(x or "").strip()}
+
+
+def _expand_map_owned(isos) -> set:
+    """Добавить к списку стран зависимые территории/колонии с текущей карты."""
+    owned = {str(x or "").upper() for x in (isos or []) if str(x or "").strip()}
+    if not owned:
+        return set()
+    out = set(owned)
+    for key, rec in _geo().items():
+        owner = str(rec.get("owner") or "").upper()
+        if owner and owner in owned:
+            out.add(str(key).upper())
+    return out
+
+
+def _side_geometry(iso: str, owned: set):
+    """Объединённая геометрия стороны: метрополия + зависимые/аннексированные территории."""
+    owned = {str(x or "").upper() for x in (owned or []) if str(x or "").strip()}
+    recs = []
+    seen = set()
+    for key, rec in _geo().items():
+        key = str(key or "").upper()
+        if key in owned and key not in seen:
+            recs.append(rec)
+            seen.add(key)
+    base = _country(iso)
+    if base and str(base.get("iso") or "").upper() not in seen:
+        recs.append(base)
+    if not recs:
+        return base
+    rings = []
+    for rec in recs:
+        rings.extend(rec.get("rings") or [])
+    if not rings:
+        return base or recs[0]
+    main = max(rings, key=_ring_area)
+    xs, ys = [], []
+    for ring in rings:
+        for p in ring:
+            if isinstance(p, (list, tuple)) and len(p) >= 2:
+                xs.append(float(p[0]))
+                ys.append(float(p[1]))
+    if not xs or not ys:
+        return base or recs[0]
+    bbox = (min(xs), min(ys), max(xs), max(ys))
+    label = base.get("label") if base else ((bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2)
+    name = base.get("name") if base else (ISO_RU.get(str(iso or "").upper()) or iso)
+    return {"iso": str(iso or "").upper(), "name": name, "rings": rings, "main": main,
+            "bbox": bbox, "label": label}
 
 
 def _geom_rings(geom):
@@ -608,9 +751,23 @@ def _centroid(rec):
 def _boundary_points(rec, limit=520):
     if not rec:
         return []
-    src = rec["main"] if len(rec["main"]) >= 12 else max(rec["rings"], key=len)
-    step = max(1, len(src) // max(1, limit))
-    return src[::step]
+    rings = [r for r in (rec.get("rings") or []) if len(r) >= 3]
+    if not rings:
+        src = rec.get("main") or []
+        if len(src) < 3:
+            return []
+        rings = [src]
+    budget = max(80, int(limit or 520))
+    if len(rings) == 1:
+        src = rings[0]
+        step = max(1, len(src) // max(1, budget))
+        return src[::step]
+    pts = []
+    per = max(24, budget // len(rings))
+    for ring in rings:
+        step = max(1, len(ring) // max(1, per))
+        pts.extend(ring[::step])
+    return pts
 
 
 def _nearest(pa, pb):
@@ -1275,7 +1432,7 @@ def _text_country_focus(a, b, front_text=""):
 
 
 
-def _theater_geometry(ra, rb, a, b, ctl, resolved, front_text=""):
+def _theater_geometry(ra, rb, a, b, ctl, resolved, front_text="", extra_boxes=None):
     """Выбрать кадр: все реальные точки боёв, а не середина океана и не просто упоминание страны."""
     rel = geo.relation(a, b) if a and b else "unknown"
     adj = rel in ("border", "region", "near")
@@ -1287,6 +1444,7 @@ def _theater_geometry(ra, rb, a, b, ctl, resolved, front_text=""):
     for ac in actions:
         action_boxes.append((ac["lon"] - 1.5, ac["lat"] - 1.0,
                              ac["lon"] + 1.5, ac["lat"] + 1.0))
+    extra_boxes = [tuple(box) for box in (extra_boxes or []) if box]
 
     if ra and rb:
         box_a, box_b = tuple(ra["bbox"]), tuple(rb["bbox"])
@@ -1301,6 +1459,7 @@ def _theater_geometry(ra, rb, a, b, ctl, resolved, front_text=""):
             boxes = [combined]
             boxes += [box for box in cboxes if _box_near(box, combined, 12)]
             boxes += [box for box in action_boxes if _box_near(box, combined, 14)]
+            boxes += [box for box in extra_boxes if _box_near(box, combined, 6)]
             theater = b if _side_count(resolved, b) >= _side_count(resolved, a) else a
             return _pad_box(_union_boxes(boxes), 2.0, 1.6), theater, far, adj
         small_rec = ra if (box_a and (not box_b or _bbox_span(box_a)[0] * _bbox_span(box_a)[1] <
@@ -1314,6 +1473,7 @@ def _theater_geometry(ra, rb, a, b, ctl, resolved, front_text=""):
         boxes = [base_box]
         boxes += [box for box in cboxes if _box_near(box, base_box, 14)]
         boxes += [box for box in action_boxes if _box_near(box, base_box, 18)]
+        boxes += [box for box in extra_boxes if _box_near(box, base_box, 6)]
         shared = _shared_border(ra, rb) if ra and rb else []
         if shared and rel == "border":
             boxes.append(_union_boxes([(p[0], p[1], p[0], p[1]) for p in shared]))
@@ -1341,10 +1501,14 @@ def _theater_geometry(ra, rb, a, b, ctl, resolved, front_text=""):
 
     if action_boxes:
         boxes = list(action_boxes)
+        around = _union_boxes(boxes)
+        boxes += [box for box in extra_boxes if _box_near(box, around, 8)]
         return _pad_box(_at_least_span(_union_boxes(boxes), 6.0, 4.0), 2.4, 1.8), theater, far, adj
 
     base = tuple(theater_rec["bbox"]) if theater_rec else _union_boxes([box_a, box_b])
-    return _pad_box(_at_least_span(base, 8.0, 5.0), 2.4, 1.8), theater, far, adj
+    boxes = [base]
+    boxes += [box for box in extra_boxes if _box_near(box, base, 5)]
+    return _pad_box(_at_least_span(_union_boxes(boxes), 8.0, 5.0), 2.4, 1.8), theater, far, adj
 
 
 def _front_shift(proj, ra, rb, a, b, ctl):
@@ -2183,8 +2347,8 @@ def _draw_offensive_arrows(draw, proj, ra, rb, a, b, ctl, adjacent):
     _pill(draw, (x + 12, y - 34), label, _font(12, True), color, bg=(10, 17, 26))
 
 
-def _draw_world_inset(img, a, b, theater="", theater_iso=None):
-    """Вставка мира: где находятся стороны и активный театр. Без стрелки «кто на кого напал»."""
+def _draw_world_inset(img, a, b, theater="", theater_iso=None, owned_a=None, owned_b=None):
+    """Вставка мира: где находятся стороны, их зависимые территории и активный театр."""
     from PIL import Image, ImageDraw
     x0, y0, x1, y1 = MAP[0] + 16, MAP[1] + 16, MAP[0] + 296, MAP[1] + 174
     panel = Image.new("RGBA", img.size, (0, 0, 0, 0))
@@ -2193,13 +2357,16 @@ def _draw_world_inset(img, a, b, theater="", theater_iso=None):
                          outline=(92, 126, 139, 230), width=1)
     inner = (x0 + 7, y0 + 27, x1 - 7, y1 - 7)
     world = _Proj((-180, -58, 180, 78), inner)
+    oa = {str(x or "").upper() for x in (owned_a or [a]) if x}
+    ob = {str(x or "").upper() for x in (owned_b or [b]) if x}
     for rec in _geo().values():
+        iso = str(rec.get("iso") or "").upper()
         fill = (62, 83, 86, 210)
-        if rec["iso"] == a:
+        if iso in oa:
             fill = (*A_FILL, 245)
-        elif rec["iso"] == b:
+        elif iso in ob:
             fill = (*B_FILL, 245)
-        elif theater_iso and rec["iso"] == theater_iso:
+        elif theater_iso and iso == str(theater_iso).upper():
             fill = (112, 92, 54, 235)
         for ring in rec["rings"]:
             pts = world.ring(ring)
@@ -2608,7 +2775,31 @@ def _build_render(w: dict, era: int = 0, rp_year: int = 0):
     if not ra and not rb:
         return _fallback(w)
     ctl = _control(w)
-    owned_a, owned_b = set(world.territories(a)), set(world.territories(b))
+    # Свои территории: метрополия + аннексии + вассалы + зависимые/колониальные земли с карты.
+    game_a, game_b = _game_owned(a), _game_owned(b)
+    owned_a, owned_b = _expand_map_owned(game_a), _expand_map_owned(game_b)
+    try:
+        ann = world.annexed_map()
+    except Exception:
+        ann = {}
+    aa, bb = str(a or "").upper(), str(b or "").upper()
+    b_by_a = bool(bb and str(ann.get(bb) or "").upper() == aa)
+    a_by_b = bool(aa and str(ann.get(aa) or "").upper() == bb)
+    if not b_by_a:
+        owned_a.discard(bb)
+        owned_a -= game_b
+    else:
+        owned_b.discard(bb)
+        owned_a.add(bb)
+    if not a_by_b:
+        owned_b.discard(aa)
+        owned_b -= game_a
+    else:
+        owned_b.add(aa)
+    side_ra = _side_geometry(a, owned_a)
+    side_rb = _side_geometry(b, owned_b)
+    extra_boxes = [tuple(rec["bbox"]) for key, rec in _geo().items()
+                   if key in owned_a or key in owned_b]
     resolved, unresolved = _resolve_control(a, b, ctl)
     resolved = _filter_owned(resolved, owned_a, owned_b, a, b)
     resolved = _partial_entries(a, b, ctl, resolved, str(w.get("front") or ""))
@@ -2619,14 +2810,15 @@ def _build_render(w: dict, era: int = 0, rp_year: int = 0):
         battles = _front_battle_entries(focus_points, str(w.get("front") or ""), a, b)
     aspect = (MAP[2] - MAP[0]) / max(1, (MAP[3] - MAP[1]))
     bounds, theater_iso, is_far, adjacent = _theater_geometry(
-        ra, rb, a, b, ctl, resolved, str(w.get("front") or ""))
+        ra, rb, a, b, ctl, resolved, str(w.get("front") or ""), extra_boxes=extra_boxes)
     bounds = _fit_bounds(bounds, aspect)
     bounds = _fit_bounds(_expand_for_strikes(bounds, a, b, theater_iso), aspect)
     theater_name = _name(theater_iso) if theater_iso else (nb if is_far else "театр")
     show_inset = bool(is_far)
     legend_left = False
+    map_adjacent = bool(adjacent or (side_ra and side_rb and _shared_border(side_ra, side_rb)))
     proj = _Proj(bounds, MAP)
-    _prepare_partial_geometry((W, H), proj, bounds, resolved, ra, rb, a, b, ctl)
+    _prepare_partial_geometry((W, H), proj, bounds, resolved, side_ra, side_rb, a, b, ctl)
 
     img = _gradient(W, H, OCEAN_TOP, OCEAN_BOTTOM).convert("RGBA")
     d = ImageDraw.Draw(img, "RGBA")
@@ -2636,11 +2828,13 @@ def _build_render(w: dict, era: int = 0, rp_year: int = 0):
     al = world.war_allies()
     pair = al.get(f"{a}|{b}") or al.get(f"{b}|{a}") or {}
     allies_a, allies_b = set(pair.get("a") or []), set(pair.get("b") or [])
-    img, visible = _draw_land(img, proj, bounds, a, b, allies_a, allies_b, owned_a, owned_b)
+    allies_a_map = _expand_map_owned(allies_a) - owned_a - owned_b
+    allies_b_map = _expand_map_owned(allies_b) - owned_a - owned_b
+    img, visible = _draw_land(img, proj, bounds, a, b, allies_a_map, allies_b_map, owned_a, owned_b)
     img = _draw_control_areas(img, proj, resolved, a, b)
     img, region_labels = _draw_regions(img, proj, a, b)
-    masks = _control_masks(img.size, proj, ra, rb, resolved)
-    img, front_bbox = _draw_control_front(img, proj, masks, adjacent)
+    masks = _control_masks(img.size, proj, side_ra, side_rb, resolved)
+    img, front_bbox = _draw_control_front(img, proj, masks, map_adjacent)
     # частичные плацдармы — поверх линии фронта, иначе 5-км отрезок теряется под жёлтой линией
     for e in resolved:
         if e.get("partial") and e.get("_geom"):
@@ -2662,7 +2856,7 @@ def _build_render(w: dict, era: int = 0, rp_year: int = 0):
         km_a, km_b = float(adv.get("A") or 0), float(adv.get("B") or 0)
     except (TypeError, ValueError):
         km_a = km_b = 0.0
-    _draw_offensive_arrows(d, proj, ra, rb, a, b, ctl, adjacent)
+    _draw_offensive_arrows(d, proj, side_ra, side_rb, a, b, ctl, map_adjacent)
 
     center = None
     if front_bbox:
@@ -2750,7 +2944,8 @@ def _build_render(w: dict, era: int = 0, rp_year: int = 0):
     img, strike_info = _draw_strikes(img, proj, bounds, a, b)
     d = ImageDraw.Draw(img, "RGBA")
     if show_inset:
-        img = _draw_world_inset(img, a, b, theater_name, theater_iso)
+        img = _draw_world_inset(img, a, b, theater_name, theater_iso,
+                                owned_a=owned_a, owned_b=owned_b)
         d = ImageDraw.Draw(img, "RGBA")
 
     # компас и масштаб
@@ -2765,7 +2960,7 @@ def _build_render(w: dict, era: int = 0, rp_year: int = 0):
     ly0, ly1 = MAP[1] + 18, MAP[1] + 355
     d.rounded_rectangle([lx0, ly0, lx1, ly1], radius=9, fill=(6, 14, 24, 225), outline=(74, 105, 120, 220), width=1)
     _text(d, (lx0 + 16, ly0 + 11), "ЛЕГЕНДА", _font(16, True), GOLD)
-    front_item = (GOLD, "линия соприкосновения", "граница зон контроля") if adjacent else \
+    front_item = (GOLD, "линия соприкосновения", "граница зон контроля") if map_adjacent else \
         (GOLD, "экспедиционный театр", "стороны и район — во вставке")
     items = [(A_EDGE, f"A · {_short(na, 16)}", "своя территория A"), (B_EDGE, f"B · {_short(nb, 16)}", "своя территория B"),
              front_item, (CAP, "столица", "звезда"),

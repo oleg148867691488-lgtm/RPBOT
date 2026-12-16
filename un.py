@@ -149,7 +149,7 @@ def _collapse_un() -> bool:
 
 def members() -> set:
     """Страны-члены ООН: реальные страны + страны, занятые игроками, без аннексированных и вышедших."""
-    out = {iso for iso in ISO_RU if iso and not iso.startswith("X_")}
+    out = {iso for iso in ISO_RU if iso and not iso.startswith(("X_", "H_"))}
     out |= {c for c in world._load("mycountry", {}).values() if c}
     out -= set(world.annexed_map())
     out -= left_members()

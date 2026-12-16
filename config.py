@@ -79,6 +79,9 @@ AUTONEWS_DAILY_HOUR = max(0, min(23, _int("AUTONEWS_DAILY_HOUR", 12)))
 AUTONEWS_DAILY_ENABLED = os.getenv("AUTONEWS_DAILY_ENABLED", "on").strip().lower() not in ("off", "0", "false", "no")
 # Автоответ «Разбор проекта» на каждую новость/факт: по умолчанию выключен, чтобы не спамить под новостями.
 PROJECT_AUTO_REPLY = os.getenv("PROJECT_AUTO_REPLY", "off").strip().lower() in ("on", "1", "true", "yes")
+# Автоответы свободных стран на посты (#страна упоминает другую свободную страну): бот отвечает от её лица.
+COUNTRY_REPLY_ENABLED = os.getenv("COUNTRY_REPLY_ENABLED", "on").strip().lower() not in ("off", "0", "false", "no")
+COUNTRY_REPLY_COOLDOWN = max(5, _int("COUNTRY_REPLY_COOLDOWN", 25))
 
 # Чат для сбора фактов (запасной вариант, если не сохранён через /savechat)
 FACTS_CHAT_ID = _int("FACTS_CHAT_ID", 0)
@@ -114,8 +117,16 @@ for _gname in ("GEMINI_AUTONEWS_KEY", "GEMINI_AUTONEWS_KEY_1", "GEMINI_AUTONEWS_
             _GEMINI_AUTONEWS_KEYS.append(_gk)
 GEMINI_AUTONEWS_KEYS = _GEMINI_AUTONEWS_KEYS
 GEMINI_AUTONEWS_KEY = GEMINI_AUTONEWS_KEYS[0] if GEMINI_AUTONEWS_KEYS else None
-GEMINI_AUTONEWS_MODEL = (os.getenv("GEMINI_AUTONEWS_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash")
-GEMINI_AUTONEWS_FALLBACK_MODEL = os.getenv("GEMINI_AUTONEWS_FALLBACK_MODEL", "gemini-2.5-flash-lite").strip()
+# Основная модель автоновостей — как у Gemini в проекте (по умолчанию быстрая gemini-3.8-flash);
+# можно задать свою через GEMINI_AUTONEWS_MODEL, запасные — через GEMINI_AUTONEWS_MODELS (через запятую).
+GEMINI_AUTONEWS_MODEL = (os.getenv("GEMINI_AUTONEWS_MODEL", "").strip() or GEMINI_MODEL)
+GEMINI_AUTONEWS_FALLBACK_MODEL = os.getenv("GEMINI_AUTONEWS_FALLBACK_MODEL", "gemini-2.5-flash").strip()
+GEMINI_AUTONEWS_MODELS = list(dict.fromkeys(
+    m.strip() for m in _csv("GEMINI_AUTONEWS_MODELS", [
+        GEMINI_AUTONEWS_MODEL, GEMINI_AUTONEWS_FALLBACK_MODEL,
+        "gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite",
+    ]) if m.strip()
+))
 # Отдельный ключ и модель только для вердиктов по войнам (Gemini 4 Hydrogen). Нет GEMINI_WAR_KEY — войны идут по обычной цепочке.
 # Ключи для войн: GEMINI_WAR_KEY, GEMINI_WAR_KEY_2, GEMINI_WAR_KEY_3 (или несколько через запятую). Первый основной, остальные — резерв.
 GEMINI_WAR_KEYS = [k.strip() for v in (os.getenv("GEMINI_WAR_KEY", ""), os.getenv("GEMINI_WAR_KEY_2", ""), os.getenv("GEMINI_WAR_KEY_3", ""))

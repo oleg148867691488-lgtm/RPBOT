@@ -27,6 +27,7 @@ import config as C
 import themes
 import donorperks
 import autonews
+import countryreply
 import database as db
 import events
 import agency
@@ -129,6 +130,7 @@ async def post_init(app: Application):
         BotCommand("autonews", "Автоновости про свою страну (донатерам от $7)"),
         BotCommand("verdict", "Вердикт по ситуации"),
         BotCommand("otvet", "Ответ страны на любое обращение"),
+        BotCommand("autoreply", "Автоответы свободных стран на посты"),
         BotCommand("info", "Сводка по стране"),
         BotCommand("top", "Топ стран"),
         BotCommand("occupied", "Занятые страны: кто ими управляет"),
@@ -311,6 +313,7 @@ def main():
     app.add_handler(CommandHandler("delcurrency", currencies.delcurrency_command))
     app.add_handler(CommandHandler(["currency", "valuty"], currencies.currency_command))
     app.add_handler(CommandHandler(["otvet", "ultimatum"], gc.otvet_command))
+    app.add_handler(CommandHandler("autoreply", countryreply.autoreply_command))
     app.add_handler(CommandHandler("news", gc.news_command))
     app.add_handler(CommandHandler("market", gc.market_command))
     app.add_handler(CommandHandler("tension", gc.tension_command))

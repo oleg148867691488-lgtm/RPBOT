@@ -253,6 +253,11 @@ async def save_fact_from_message(update: Update, context: ContextTypes.DEFAULT_T
             donorperks.schedule_fact(context.bot, tags, fact_text, author_id=user.id, is_world=is_world)
         except Exception:
             log.exception("Не удалось запланировать уведомления донатерам о факте")
+        try:
+            import countryreply
+            countryreply.schedule(context.bot, msg, tags, fact_text, user.id, is_world)
+        except Exception:
+            log.exception("Не удалось запланировать автоответ страны")
     if nrp:
         await db.arun(db.inc_nrp, user.id)
         warning = f"🚨 <b>NRP:</b> {esc(nrp)}" + ("\n<i>Пост не принят: для этого игрока усиленная проверка.</i>" if strict else "")
@@ -642,12 +647,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Свободный чат и ИИ-ответы на обычные сообщения отключены: бот не должен
     # подтягивать старую историю диалога и отвечать «из прошлых вайпов».
     # Работают только команды, кнопки, #факты и сценарии ожидания текста выше.
-    if re.match(r"^/ответ\b", text, re.I):
-        reply_to = msg.reply_to_message
-        is_reply_to_bot = bool(reply_to and reply_to.from_user and reply_to.from_user.id == context.bot.id)
-        is_mention = bool(context.bot.username and f"@{context.bot.username.lower()}" in text.lower())
-        if msg.chat.type == "private" or is_reply_to_bot or is_mention:
-            from ultimatum import answer_ultimatum
-            await answer_ultimatum(update, context, text)
+    if re.match(r"^/(?:ответ|otvet)\b", text, re.I):
+        from ultimatum import answer_ultimatum
+        await answer_ultimatum(update, context, text)
         return
     return

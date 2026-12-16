@@ -168,7 +168,39 @@ def hint_for(text: str) -> str:
     return f"\n\nℹ️ Если страна свободна (не занята игроком), её ответ на {kind_of(text)} можно узнать: <code>/otvet {esc(_name(free[0]))}</code> ({esc(names)})."
 
 
-async def _find_ultimatum(iso: str, hint_text: str):
+def _pick_reply_iso(cands, my_iso=None):
+    """Выбрать страну-адресата из упомянутых: предпочесть свободную и не свою."""
+    cands = [str(x or "").upper() for x in (cands or []) if str(x or "").strip()]
+    if not cands:
+        return None
+    mine = str(my_iso or "").upper()
+
+    def usable(i):
+        if mine and i == mine:
+            return False
+        try:
+            if i in aiwars.annexed():
+                return False
+        except Exception:
+            pass
+        try:
+            import players
+            if players.is_org(i) or persons.is_person(i):
+                return False
+        except Exception:
+            pass
+        return not players_of(i)
+
+    for i in cands:
+        if usable(i):
+            return i
+    for i in cands:
+        if not mine or i != mine:
+            return i
+    return cands[0]
+
+
+async def _find_ultimatum(iso: str, hint_text: str, year=None):
     """Текст обращения: из сообщения, на которое ответили (любое), иначе самое свежее в базе, где упомянута страна."""
     if hint_text and len(hint_text.strip()) >= 10:
         return hint_text, None
@@ -182,7 +214,7 @@ async def _find_ultimatum(iso: str, hint_text: str):
         t = r["text"]
         if t.startswith(MARK) or not ULT_RE.search(t):
             continue
-        if iso in find_countries(t) or iso in find_countries(r["tag"]):
+        if iso in find_countries(t, year=year) or iso in find_countries(r["tag"], year=year):
             return t, r
     return None, None
 
@@ -358,15 +390,28 @@ async def answer_ultimatum(update, context, raw: str):
     if msg.reply_to_message:
         reply_text = msg.reply_to_message.text or msg.reply_to_message.caption or ""
 
-    isos = find_countries(text)
-    if not isos:
-        mentioned = find_countries(reply_text) if reply_text else []
+    year = get_rp_datetime().get("year")
+    my_iso = world.mycountry(user.id) if user else None
+    isos = find_countries(text, year=year)
+    iso = None
+    if isos:
+        if len(isos) > 1 and re.search(r"\b(?:что|как|ответ\w*|отреаг\w*|скаж\w*|позици\w*|мнение)\b", text, re.I):
+            iso = _pick_reply_iso(isos, my_iso)
+        else:
+            iso = isos[0]
+    if not iso:
+        cands = find_countries(reply_text, year=year) if reply_text else []
+        iso = _pick_reply_iso(cands, my_iso)
+    if not iso:
+        mentioned = find_countries(reply_text, year=year) if reply_text else []
         names = ", ".join(_name(i) for i in mentioned[:4])
         await safe_reply(msg, "❌ Напиши, какая страна отвечает: <code>/otvet Франция</code>, ответом на сообщение с обращением, "
-                              "или с текстом: <code>/otvet Франция Мы требуем…</code>" +
+                              "или с текстом: <code>/otvet Франция Мы требуем…</code>\n"
+                              "<i>Можно спрашивать и исторические страны своей эпохи — например, "
+                              "<code>/otvet Гуансийская клика</code> или <code>/otvet Клика Гуанси что ответит?</code></i>" +
                          (f"\nВ сообщении упомянуты: {esc(names)}." if names else ""))
         return
-    iso = isos[0]
+    iso = str(iso).upper()
 
     who = players_of(iso)
     if who and not (staff and force):
@@ -384,10 +429,16 @@ async def answer_ultimatum(update, context, raw: str):
         iso = sz
 
     free_text = re.sub(r"(?:^|\s)(?:force|принудительно|заново)(?=\s|$)", " ", text, flags=re.I).strip()
-    if len(free_text) >= 25:                              # обращение написано прямо в команде
+    is_question = bool(re.search(
+        r"\?|^\s*(?:что|как|какой|какая|каков\w*|ответит|отреагирует|скажет|решит|позиция|мнение)\b|"
+        r"\b(?:что|как)\s+(?:он[аи]?|страна|эта|этот)?\s*(?:ответ\w*|отреаг\w*|скаж\w*|решил\w*)",
+        text, re.I))
+    if reply_text and (is_question or len(free_text) < 25):
+        ult, row = await _find_ultimatum(iso, reply_text, year=year)
+    elif len(free_text) >= 25 and not is_question:        # обращение написано прямо в команде
         ult, row = free_text, None
     else:
-        ult, row = await _find_ultimatum(iso, reply_text)
+        ult, row = await _find_ultimatum(iso, reply_text, year=year)
     if not ult:
         await safe_reply(msg, f"ℹ️ Не нашёл обращения, где упомянута {esc(_name(iso))}. Ответь командой на сообщение с ним, "
                               "добавь его текст в команду или сначала получи по нему /verdict.")
@@ -413,7 +464,6 @@ async def answer_ultimatum(update, context, raw: str):
 
     status = await safe_reply(msg, f"⏳ {esc(_name(iso))} обдумывает ответ…")
     try:
-        year = get_rp_datetime().get("year")
         decision, meta, power_txt, dem = None, None, "расчёт соотношения сил недоступен", None
         bloc_plan, un_plan = None, None
         hard = label in HARD or (label == "обращение" and DEMAND_RE.search(ult))
