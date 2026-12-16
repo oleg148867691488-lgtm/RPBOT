@@ -571,7 +571,7 @@ async def _notify_auto_success(bot, ev: dict):
         else:
             lines.append(f"Сумма донатов учтена: <b>${float(ev.get('total_usd') or 0):.2f}</b>.")
         if tier:
-            lines.append("💎 Уровень от $7: <b>10 автоновостей в день</b> и ежедневный автопост (/autonews).")
+            lines.append("💎 Уровень от $7: <b>автоновости 5/день</b> и ежедневный автопост (/autonews).")
         await bot.send_message(
             uid, "\n".join(lines), parse_mode="HTML",
             reply_markup=M([[B("🎨 Выбрать тему", callback_data="ui:th"),
@@ -734,7 +734,7 @@ def donate_screen(viewer_id: int):
         "• <b>10 цветных тем оформления</b>;",
         "• <b>автоуведомления</b> — если твою страну упомянут в новости, мировой новости или войне;",
         "• личные ключевые слова и архив упоминаний (<code>/notify</code>, <code>/mentions</code>);",
-        "• <b>автоновости</b>: 5 в день всем; от $7 — 10 в день + ежедневный автопост (<code>/autonews</code>).",
+        "• <b>автоновости</b>: платно для донатеров от $7 — 5/день + ежедневный автопост (<code>/autonews</code>); разработчику — бесплатно и без лимита.",
         "<b>#saynotop2w</b> — никаких игровых преимуществ: только оформление и удобство.",
     ]
     if code:

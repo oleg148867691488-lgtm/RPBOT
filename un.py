@@ -46,6 +46,37 @@ KIND_TITLE = {
 
 
 P5 = frozenset({"USA", "CHN", "RUS", "GBR", "FRA"})
+UN_FOUNDED_YEAR = 1945
+
+
+def rp_year() -> int:
+    try:
+        from rptime import get_rp_datetime
+        y = get_rp_datetime().get("year")
+        return int(y) if y else 0
+    except Exception:
+        return 0
+
+
+def available() -> bool:
+    """ООН существует только с 1945 года РП (если год ещё не задан — считаем современность)."""
+    y = rp_year()
+    return not y or y >= UN_FOUNDED_YEAR
+
+
+def unavailable_reason() -> str:
+    y = rp_year()
+    if y and y < UN_FOUNDED_YEAR:
+        return f"ООН ещё не создана: она основана в 1945 году, а сейчас идёт {y} год."
+    return ""
+
+
+def unavailable_text() -> str:
+    y = rp_year()
+    return ("🇺🇳 <b>ООН ещё не создана</b>\n\n"
+            "Организация Объединённых Наций появится только в <b>1945 году</b>"
+            + (f", а сейчас идёт <b>{y}</b> год." if y else ".")
+            + "\n\nДо этого международные споры решаются дипломатией, союзами и войнами.")
 
 
 def collapsed() -> bool:
@@ -53,7 +84,7 @@ def collapsed() -> bool:
 
 
 def active() -> bool:
-    return not collapsed() and db.get_setting("un_active", "on") != "off"
+    return available() and not collapsed() and db.get_setting("un_active", "on") != "off"
 
 
 def _name(iso: str) -> str:
@@ -148,7 +179,7 @@ def _open(v: dict) -> bool:
 
 def vote_keyboard(vote: dict):
     """Три кнопки под новостью ООН: за / против / воздержаться."""
-    if not vote or not _open(vote):
+    if not available() or not vote or not _open(vote):
         return None
     vid = int(vote.get("id", 0))
     return M([[B("✅ За", callback_data=f"un:v:{vid}:yes"),
@@ -248,6 +279,8 @@ def _res_cooldowns() -> dict:
 def proposal_check(iso: str) -> str:
     """Проверить, может ли страна предлагать резолюцию. Пустая строка — можно."""
     iso = (iso or "").upper()
+    if not available():
+        return unavailable_reason()
     if collapsed():
         return "ООН распалась — резолюции больше не принимаются."
     if not active():
@@ -320,6 +353,9 @@ def can_propose(viewer_id: int) -> bool:
 
 def propose_screen(viewer_id: int):
     """Экран подачи своей резолюции ООН."""
+    if not available():
+        rows = [[B("🏠 Меню", callback_data="ui:home")]]
+        return unavailable_text(), M(rows)
     iso = world.mycountry(viewer_id)
     err = proposal_check(iso) or _res_limits_error(iso)
     lines = ["🇺🇳 <b>НОВАЯ РЕЗОЛЮЦИЯ ООН</b>", "━━━━━━━━━━━━━━━━", ""]
@@ -381,6 +417,10 @@ async def resolution_from_text(update, context, text: str):
 
 def set_vote(vid: int, iso: str, choice: str):
     """Игрок меняет свой голос. Возвращает (голосование, ошибка). Вызывать через db.arun."""
+    if not available():
+        return None, unavailable_reason()
+    if not active():
+        return None, "ООН сейчас не работает."
     ch = (choice or "").lower()
     ch = ("yes" if ch in ("yes", "да", "за", "y", "1") else
           "no" if ch in ("no", "нет", "против", "n", "0") else
@@ -424,6 +464,8 @@ def _group_line(label: str, isos: list, total: int, limit: int = 16) -> str:
 
 
 def panel_text(user_iso: str = None) -> str:
+    if not available():
+        return unavailable_text()
     if collapsed():
         return ("💥 <b>ООН РАСПАЛАСЬ</b>\n\n"
                 "Организация Объединённых Наций прекратила существование: голосования остановлены, "
@@ -477,6 +519,8 @@ def panel_text(user_iso: str = None) -> str:
 
 def panel_keyboard(vote=None):
     """Кнопки панели ООН: голосование (если открыто) + предложить резолюцию."""
+    if not available():
+        return M([[B("🔄 Обновить", callback_data="ui:un"), B("🏠 Меню", callback_data="ui:home")]])
     rows = []
     if vote and _open(vote):
         vid = int(vote.get("id", 0))
@@ -560,6 +604,8 @@ def close_vote(vid: int) -> dict:
 
 
 def latest_open():
+    if not available():
+        return None
     open_votes = [v for v in _votes() if _open(v)]
     return max(open_votes, key=lambda v: int(v.get("id", 0))) if open_votes else None
 
@@ -567,6 +613,9 @@ def latest_open():
 async def callback(update, context):
     """Кнопки под новостью ООН: un:v:<id>:yes|no|abstain."""
     q = update.callback_query
+    if not available():
+        await q.answer(unavailable_reason() or "ООН ещё не создана", show_alert=True)
+        return
     p = (q.data or "").split(":")
     if len(p) < 4 or p[1] != "v":
         await q.answer()
@@ -634,6 +683,8 @@ async def on_attack(bot, victim: str, aggressor: str = "", reason: str = ""):
 
 async def tick(bot):
     """Закрыть истёкшие голосования и опубликовать результаты."""
+    if not available():
+        return
     for v in list(_votes()):
         if v.get("closed") or float(v.get("ends", 0)) > time.time():
             continue
@@ -727,6 +778,8 @@ def _collapse_news():
 
 async def auto_observe(bot, tags, text: str, user=None) -> str:
     """Реакция ООН на факт: страна вышла/вернулась в ООН или ООН распалась."""
+    if not available():
+        return ""
     text = (text or "").strip()
     if not text or _NEG_UN_RE.search(text):
         return ""

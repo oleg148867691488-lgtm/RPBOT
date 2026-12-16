@@ -135,7 +135,12 @@ def describe_for(iso: str) -> str:
     if not lines:
         lines.append("Ни в одном военном блоке не состоит.")
     if not un_active():
-        lines.append("ООН в этом мире не работает: апеллировать некуда.")
+        try:
+            import un
+            year_note = "" if un.available() else "ООН ещё не создана (основана в 1945 году) — апеллировать некуда."
+        except Exception:
+            year_note = ""
+        lines.append(year_note or "ООН в этом мире не работает: апеллировать некуда.")
     else:
         try:
             import un
@@ -148,6 +153,12 @@ def describe_for(iso: str) -> str:
 
 
 def un_active() -> bool:
+    try:
+        import un
+        if not un.available():
+            return False
+    except Exception:
+        pass
     return db.get_setting("un_collapsed", "off") != "on" and db.get_setting("un_active", "on") != "off"
 
 

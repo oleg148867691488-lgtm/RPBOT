@@ -902,6 +902,11 @@ async def tick(bot):
     except Exception:
         log.exception("Тик исторических событий не удался")
     try:
+        import histwars
+        await histwars.tick(bot)                            # исторические войны по году РП
+    except Exception:
+        log.exception("Тик исторических войн не удался")
+    try:
         import un
         await un.tick(bot)                                  # закрытие голосований ООН
     except Exception:

@@ -5,14 +5,28 @@ World Bank начинает большинство экономических р
 этого мало: если игрок запускает мир в 1917–1959, бот должен иметь хотя бы
 опорные значения ВВП, населения, армии, военных расходов и долга.
 
-Значения — исторические ОЦЕНКИ (порядок величины и соотношения важнее точной
-цифры), а не официальная статистика. Между опорными годами значения
-интерполируются, дальше работают события, действия и вердикты РП.
+Внизу DATA — исторические ОЦЕНКИ для РП-модели экономики (порядок величины и
+соотношения важнее точной цифры), между опорными годами они интерполируются.
+Для ТОПОВ до 1960 используются реальные данные Maddison Project / Our World in
+Data из history_econ.json.gz: ВВП на душу (ППС 2011$), население и ВВП
+(рассчитывается как ВВП на душу × население) по годам 1917–1959.
 """
+import gzip
+import json
 import math
+import os
 
 START_YEAR = 1917
 END_YEAR = 1959
+HIST_TOP_CODES = ("NY.GDP.MKTP.CD", "NY.GDP.PCAP.CD", "SP.POP.TOTL")
+# Республики СССР в OWID идут отдельными строками — при наличии СССР не дублируем их в топе.
+SOVIET_REPUBLICS = {
+    "RUS", "UKR", "BLR", "KAZ", "UZB", "GEO", "ARM", "AZE", "MDA", "LVA", "LTU", "EST",
+    "KGZ", "TJK", "TKM", "MNG",
+}
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_HIST_ECON_PATH = os.path.join(_HERE, "history_econ.json.gz")
+_HIST_ECON = None
 
 # ISO: {год: (ВВП USD, население, армия, военные расходы USD, госдолг % ВВП)}
 # 1917 и 1960 — основные опоры; для крупнейших стран добавлены промежуточные.
@@ -186,12 +200,66 @@ def value(iso: str, code: str, year: int):
     return p.get({4: "debt", 3: "milex", 2: "army", 1: "pop", 0: "gdp"}.get(WB_CODES.get(code), ""))
 
 
-def rows(code: str, year: int, count: int = 400) -> list:
-    """Строки в формате World Bank-топа для исторического года."""
+def _hist_econ() -> dict:
+    """Реальные исторические данные Maddison/OWID (ВВП на душу в ППС 2011$ и население) по годам."""
+    global _HIST_ECON
+    if _HIST_ECON is not None:
+        return _HIST_ECON
+    try:
+        with gzip.open(_HIST_ECON_PATH, "rt", encoding="utf-8") as fh:
+            data = json.load(fh)
+        _HIST_ECON = data if isinstance(data, dict) else {}
+    except Exception:
+        _HIST_ECON = {}
+    return _HIST_ECON
+
+
+def hist_supported(code: str) -> bool:
+    """Есть ли для показателя реальные исторические данные до 1960 года."""
+    return code in HIST_TOP_CODES and bool(_hist_econ())
+
+
+def hist_available_year(year: int) -> bool:
+    data = _hist_econ()
+    return str(int(year)) in (data.get("gdp_pc") or {}) or str(int(year)) in (data.get("pop") or {})
+
+
+def hist_top_rows(code: str, year: int, count: int = 400) -> list:
+    """Топ стран до 1960 по реальным данным Maddison/OWID: строки для ranking.build_top."""
+    if code not in HIST_TOP_CODES:
+        return []
+    data = _hist_econ()
+    if not data:
+        return []
+    y = str(max(START_YEAR, int(year)))
+    gdp_pc = (data.get("gdp_pc") or {}).get(y) or {}
+    pop = (data.get("pop") or {}).get(y) or {}
+    names = data.get("names") or {}
+    skip = set(SOVIET_REPUBLICS) if ("SUN" in gdp_pc or "SUN" in pop) else set()
+    vals = {}
+    if code == "NY.GDP.PCAP.CD":
+        vals = {iso: float(v) for iso, v in gdp_pc.items() if iso not in skip and v}
+    elif code == "SP.POP.TOTL":
+        vals = {iso: float(v) for iso, v in pop.items() if iso not in skip and v}
+    elif code == "NY.GDP.MKTP.CD":
+        for iso, pcv in gdp_pc.items():
+            popv = pop.get(iso)
+            if iso not in skip and pcv and popv:
+                vals[iso] = float(pcv) * float(popv)
+    if not vals:
+        return []
     from worldbank import ISO_RU
-    vals = values(code, year)
-    out = [{"countryiso3code": iso, "country": {"value": ISO_RU.get(iso, iso)}, "date": str(year),
-            "value": value} for iso, value in vals.items()]
+    out = [{"iso": iso, "name": names.get(iso) or ISO_RU.get(iso, iso), "value": val, "src": "hist"}
+           for iso, val in vals.items()]
     out.sort(key=lambda r: r["value"], reverse=True)
     return out[:count]
+
+
+def rows(code: str, year: int, count: int = 400) -> list:
+    """Строки в формате World Bank-топа: до 1960 — реальные Maddison/OWID для ВВП/населения."""
+    if code in HIST_TOP_CODES:
+        hist = hist_top_rows(code, year, count)
+        return [{"countryiso3code": r["iso"], "country": {"value": r["name"]}, "date": str(year),
+                 "value": r["value"]} for r in hist]
+    return []
 

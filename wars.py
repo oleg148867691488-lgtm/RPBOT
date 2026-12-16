@@ -143,8 +143,12 @@ _map_busy = False
 
 
 def _map_key(w: dict) -> str:
-    """Ключ кэша: карта пересобирается только если изменилось состояние войны или удары."""
+    """Ключ кэша: карта пересобирается только если изменилось состояние войны, год РП или удары."""
     data = {k: w.get(k) for k in ("a", "b", "turn", "front", "forces", "fnum", "control", "summary")}
+    try:
+        data["year"] = int(get_rp_datetime().get("year") or 0)
+    except Exception:
+        data["year"] = 0
     try:
         strikes = world._load("nuclear_strikes", [])
         relevant = [s for s in strikes if isinstance(s, dict) and
@@ -188,7 +192,8 @@ async def _render_war_map(q, context, wid: int, w: dict, key: str):
     task = asyncio.current_task()
     try:
         async with _map_lock:
-            data, caption = await asyncio.to_thread(warmap.build, w)
+            rp_year = get_rp_datetime().get("year")
+            data, caption = await asyncio.to_thread(warmap.build, w, rp_year)
         if not data:
             await edit_html(q, "🗺 " + caption, _map_back(wid))
             return

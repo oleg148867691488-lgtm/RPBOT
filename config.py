@@ -63,17 +63,22 @@ DONATION_AUTOCHECK = os.getenv("DONATION_AUTOCHECK", "on").strip().lower() not i
 DONATION_POLL_SEC = max(15, _int("DONATION_POLL_SEC", 60))
 DONATION_MIN_TON = max(0.0, _float("DONATION_MIN_TON", 0.0))   # 0 — принимать любой положительный перевод
 # Учёт суммы донатов: TON-курс фиксируется на момент подтверждения перевода (USD-эквивалент).
-DONOR_TIER_USD = max(0.0, _float("DONOR_TIER_USD", 7.0))       # порог $7: квота 10 автоновостей/день + ежедневный автопост
+DONOR_TIER_USD = max(0.0, _float("DONOR_TIER_USD", 7.0))       # порог $7: темы, уведомления, автоновости 5/день + ежедневный автопост
 TON_USD_RATE = _float("TON_USD_RATE", 0.0)                     # 0 — брать курс из API; >0 — жёстко зафиксировать
 TON_USD_FALLBACK = max(0.1, _float("TON_USD_FALLBACK", 5.0))   # если API курса недоступен
 TON_PRICE_URL = os.getenv("TON_PRICE_URL", "https://api.coingecko.com/api/v3/simple/price").strip()
 TON_PRICE_TTL = max(60, _int("TON_PRICE_TTL", 600))
-# Автоновости: обычная квота и квота для донатеров от $7; ежедневный автопост в этом окне по Москве.
-AUTONEWS_BASE_QUOTA = max(0, _int("AUTONEWS_BASE_QUOTA", 5))
-AUTONEWS_TIER_QUOTA = max(0, _int("AUTONEWS_TIER_QUOTA", 10))
-AUTONEWS_LLM_TIMEOUT = max(10.0, min(60.0, _float("AUTONEWS_LLM_TIMEOUT", 30.0)))
+# Автоновости: платная функция для донатеров от $7 (суточный лимит); разработчику — бесплатно и без лимита.
+# AUTONEWS_BASE_QUOTA=0 — обычным игрокам бесплатного доступа нет (если >0 — можно задать бесплатную квоту).
+AUTONEWS_BASE_QUOTA = max(0, _int("AUTONEWS_BASE_QUOTA", 0))
+AUTONEWS_TIER_QUOTA = _int("AUTONEWS_TIER_QUOTA", 5)   # лимит автоновостей в день для донатеров от $7
+if AUTONEWS_TIER_QUOTA <= 0:
+    AUTONEWS_TIER_QUOTA = 5
+AUTONEWS_LLM_TIMEOUT = max(10.0, min(60.0, _float("AUTONEWS_LLM_TIMEOUT", 25.0)))
 AUTONEWS_DAILY_HOUR = max(0, min(23, _int("AUTONEWS_DAILY_HOUR", 12)))
 AUTONEWS_DAILY_ENABLED = os.getenv("AUTONEWS_DAILY_ENABLED", "on").strip().lower() not in ("off", "0", "false", "no")
+# Автоответ «Разбор проекта» на каждую новость/факт: по умолчанию выключен, чтобы не спамить под новостями.
+PROJECT_AUTO_REPLY = os.getenv("PROJECT_AUTO_REPLY", "off").strip().lower() in ("on", "1", "true", "yes")
 
 # Чат для сбора фактов (запасной вариант, если не сохранён через /savechat)
 FACTS_CHAT_ID = _int("FACTS_CHAT_ID", 0)
@@ -98,6 +103,19 @@ MODELS = {
 GEMINI_KEY = os.getenv("GEMINI_KEY")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")  # gemini-2.0-flash отключён Google
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+# Отдельный ключ и быстрая бесплатная модель Gemini только для автоновостей.
+# Поддерживаются имена: GEMINI_AUTONEWS_KEY, GEMINI_AUTONEWS_KEY_1/2, AUTONEWS_GEMINI_KEY, GEMINI_NEWS_KEY, GEMINI_KEY_AUTONEWS.
+_GEMINI_AUTONEWS_KEYS = []
+for _gname in ("GEMINI_AUTONEWS_KEY", "GEMINI_AUTONEWS_KEY_1", "GEMINI_AUTONEWS_KEY_2",
+               "GEMINI_AUTO_NEWS_KEY", "AUTONEWS_GEMINI_KEY", "GEMINI_NEWS_KEY", "GEMINI_KEY_AUTONEWS"):
+    for _gk in (os.getenv(_gname, "") or "").split(","):
+        _gk = _gk.strip()
+        if _gk and _gk not in _GEMINI_AUTONEWS_KEYS:
+            _GEMINI_AUTONEWS_KEYS.append(_gk)
+GEMINI_AUTONEWS_KEYS = _GEMINI_AUTONEWS_KEYS
+GEMINI_AUTONEWS_KEY = GEMINI_AUTONEWS_KEYS[0] if GEMINI_AUTONEWS_KEYS else None
+GEMINI_AUTONEWS_MODEL = (os.getenv("GEMINI_AUTONEWS_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash")
+GEMINI_AUTONEWS_FALLBACK_MODEL = os.getenv("GEMINI_AUTONEWS_FALLBACK_MODEL", "gemini-2.5-flash-lite").strip()
 # Отдельный ключ и модель только для вердиктов по войнам (Gemini 4 Hydrogen). Нет GEMINI_WAR_KEY — войны идут по обычной цепочке.
 # Ключи для войн: GEMINI_WAR_KEY, GEMINI_WAR_KEY_2, GEMINI_WAR_KEY_3 (или несколько через запятую). Первый основной, остальные — резерв.
 GEMINI_WAR_KEYS = [k.strip() for v in (os.getenv("GEMINI_WAR_KEY", ""), os.getenv("GEMINI_WAR_KEY_2", ""), os.getenv("GEMINI_WAR_KEY_3", ""))

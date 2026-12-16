@@ -264,9 +264,10 @@ async def estimate(iso: str, draft: dict, sats: list = None) -> dict:
     mass_f = max(0.40, min(4.0, (mass / float(spec["mass"])) ** 0.55))
     payload_f = max(0.45, min(3.5, (payload / float(spec["payload"])) ** 0.40))
     _oname, orbit_f, orbit_t, orbit_e = ORBITS[orbit]
-    cost = (float(spec["cost"]) * mass_f * payload_f * orbit_f
+    era = projects.era_factor()
+    cost = (float(spec["cost"]) * era * mass_f * payload_f * orbit_f
             * (1.0 - 0.08 * exp) * gdp_factor * (1.0 + risk))
-    cost = max(2_000_000, int(round(cost / 100_000) * 100_000))
+    cost = projects.round_cost(cost)
     hours = (float(spec["hours"]) * (0.55 + 0.45 * mass_f) * (0.80 + 0.20 * payload_f)
              * orbit_t * (1.0 + risk * 0.35))
     hours = max(1.0, min(120.0, round(hours * 2) / 2.0))
@@ -452,9 +453,10 @@ async def home_view(iso: str):
               "🔒 — технология ещё не появилась в эту эпоху. Выбери тип кнопкой или нажми «Свой спутник» — "
               "можно задать массу, орбиту, нагрузку и название, а цена пересчитается автоматически.", ""]
     rows = []
+    era = projects.era_factor()
     for key, spec in SAT_TYPES.items():
         mark = "🔒 " if reasons_for(iso, key) else ""
-        rows.append([B(f"{mark}{spec['emoji']} {spec['name']} · от {statebudget.usd(spec['cost'])}",
+        rows.append([B(f"{mark}{spec['emoji']} {spec['name']} · от {statebudget.usd(int(spec['cost'] * era))}",
                        callback_data=f"sp:view:{key}")])
     rows.append([B("🛠 Свой спутник с параметрами", callback_data="sp:custom:any")])
     rows.append([B("🔄 Обновить", callback_data="sp:home"), B("🏠 Моя страна", callback_data="ui:mc")])

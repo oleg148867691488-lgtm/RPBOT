@@ -355,7 +355,9 @@ def uranium_supply(iso: str) -> dict:
 
 async def project_price(iso: str, mult: float = 1.0) -> dict:
     """Динамическая цена «Манхэттена» для страны (ВВП, опыт, риск) + уран."""
-    price = await projects.country_price(iso, PROJECT_COST * float(mult), "nuclear")
+    # «Манхэттен» — стратегическая программа 1940-х; её базовая цена уже в историческом масштабе,
+    # поэтому общий коэффициент цен эпохи к ней не применяем.
+    price = await projects.country_price(iso, PROJECT_COST * float(mult), "nuclear", era=False)
     supply = uranium_supply(iso)
     price["project_cost"] = price["cost"]
     price["uranium"] = supply

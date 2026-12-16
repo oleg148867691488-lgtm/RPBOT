@@ -469,6 +469,7 @@ async def rollback_post(fact_id: int) -> str:
 def reset_players_and_wars():
     """Очистка всей памяти: страны игроков и войны (вместе с союзами, вассалами и аннексиями) сбрасываются вместе с фактами."""
     for key, empty in (("mycountry", "{}"), ("wars", "[]"), ("war_allies", "{}"), ("aiwar_state", "{}"), ("aiwar_req", "{}"),
+                       ("hist_wars_seeded", "[]"), ("hist_wars_closed", "[]"), ("hist_wars_year", ""),
                        ("alliances", "[]"), ("vassals", "{}"), ("annexed", "{}"), ("war_losses", "{}"),
                        ("society", "{}"), ("army_march", "{}"), ("nuclear", "{}"), ("experiments", "{}"),
                        ("nuclear_strikes", "[]"), ("war_verdict_history", "{}")):

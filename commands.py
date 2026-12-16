@@ -514,12 +514,27 @@ async def year_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await safe_reply(msg, "❌ Год должен быть числом от 1917 до 2100. Пример: <code>/year 1917</code>")
         return
     now = await db.arun(set_rp_year, year)
-    await safe_reply(
-        msg,
-        f"📅 <b>Год РП установлен на {year}.</b>\n\n"
-        f"🕐 Сейчас в РП: {get_rp_datetime()['full']}. Новый год — каждую полночь по МСК, месяц — каждые 2 часа.\n"
-        "⚡ 2 реальных часа = 1 месяц РП, 24 часа = 1 год РП.\n\nПроверить: /year",
-    )
+    import histwars
+    wres = {}
+    try:
+        wres = await db.arun(histwars.sync, year, True)
+    except Exception:
+        log.exception("Не удалось включить исторические войны для %s года", year)
+    active = (wres or {}).get("active") or []
+    lines = [
+        f"📅 <b>Год РП установлен на {year}.</b>",
+        "",
+        f"🕐 Сейчас в РП: {get_rp_datetime()['full']}. Новый год — каждую полночь по МСК, месяц — каждые 2 часа.",
+        "⚡ 2 реальных часа = 1 месяц РП, 24 часа = 1 год РП.",
+    ]
+    if active:
+        lines += ["", "⚔️ <b>Исторические войны этого года уже идут автоматически:</b>"]
+        lines += [f"• {histwars.spec_line(s)}" for s in active[:8]]
+        lines.append("<i>Открыть: /wars · ходы, карта и вердикты работают как у обычных войн.</i>")
+    else:
+        lines += ["", "🕊 В этом году исторических межгосударственных войн нет."]
+    lines.append("\nПроверить: /year")
+    await safe_reply(msg, "\n".join(lines))
 
 
 # =====================================================================
@@ -654,11 +669,16 @@ async def top_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if year > 2026:
             note += " · после 2026 — РП-прогноз"
         if year < 1960:
-            note += " · историческая база-оценка"
+            note += " · исторические данные Maddison/OWID" if any(r.get("src") == "hist" for r in rows) else " · историческая база"
         lines.append(f"📊 <b>ТОП-{len(rows)} СТРАН ПО {esc(label.upper())}</b> ({used_year} год{note})\n")
         lines.append(f"<b>Источники:</b> {ranking.legend(rows)}")
         for i, r in enumerate(rows, 1):
             lines.append(f"{i}. {esc(r['name'])} — {format_value(r['value'], kind)}{ranking.MARK[r['src']]}")
+    elif year < 1960:
+        lines.append(f"📊 <b>ТОП-{count} СТРАН ПО {esc(label.upper())}</b> ({year} год)\n")
+        lines.append(f"📭 За {year} год нет исторических данных по показателю «{esc(label)}».")
+        lines.append("До 1960 доступны только <b>ВВП</b>, <b>ВВП на душу</b> и <b>население</b> "
+                     "по базе Maddison/OWID (ВВП — в ППС 2011$). Выбери эти показатели кнопками в <code>/menu → Топы</code>.")
     else:
         prompt = (
             f"Составь топ-{count} стран по показателю «{label}» на {year} год. "

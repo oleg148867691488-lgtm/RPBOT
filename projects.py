@@ -6,6 +6,7 @@ PROJECTS.PY — оценка больших проектов страны (ко�
 есть такая программа (например, космос у России), проект дешевле и быстрее.
 """
 import logging
+import math
 import re
 
 import database as db
@@ -82,6 +83,44 @@ MOBILIZATION_RE = re.compile(r"мобилизац|призыв|конскрип�
 STRONG_PROJECT_RE = re.compile(
     r"проект|строительств|строит|постро|построй|сооруж|разработ|созда|запуск|"
     r"производств|верф|возвед|модерниз|реализ", re.I)
+
+
+# Коэффициент цен эпохи: 1.0 — современный (2020+), ниже — дешевле в старые годы РП.
+# Танк/корабль/спутник 1930-х не должен стоить как современный аналог 2026 года.
+ERA_PRICE_POINTS = (
+    (1900, 0.005), (1917, 0.007), (1930, 0.010), (1940, 0.015), (1945, 0.020),
+    (1960, 0.035), (1970, 0.055), (1980, 0.100), (1990, 0.180), (2000, 0.350),
+    (2010, 0.600), (2020, 1.000), (2100, 1.000),
+)
+
+
+def era_factor(year=None) -> float:
+    """Множитель цен для года РП (1930 ≈ 0.010, 2020+ = 1.0)."""
+    try:
+        y = int(year) if year is not None else int(get_rp_datetime().get("year") or 0)
+    except Exception:
+        y = 0
+    if not y:
+        y = 2026
+    if y <= ERA_PRICE_POINTS[0][0]:
+        return ERA_PRICE_POINTS[0][1]
+    if y >= ERA_PRICE_POINTS[-1][0]:
+        return ERA_PRICE_POINTS[-1][1]
+    for (y0, f0), (y1, f1) in zip(ERA_PRICE_POINTS, ERA_PRICE_POINTS[1:]):
+        if y0 <= y <= y1:
+            t = (y - y0) / max(1, y1 - y0)
+            return math.exp(math.log(f0) + (math.log(f1) - math.log(f0)) * t)
+    return 1.0
+
+
+def round_cost(value: float) -> int:
+    """Округлить цену с шагом, подходящим для масштаба (мелкие цены старых эпох не теряются)."""
+    try:
+        v = max(0.0, float(value or 0))
+    except (TypeError, ValueError):
+        v = 0.0
+    step = 100_000 if v >= 1_000_000 else 10_000 if v >= 100_000 else 1_000 if v >= 10_000 else 100
+    return max(step, int(round(v / step) * step))
 
 
 def detect(text: str):
@@ -183,11 +222,12 @@ def risk_factors(iso: str) -> tuple:
 
 
 async def country_price(iso: str, base_cost: float, domain: str = None, gdp: float = None,
-                        extra_exp: int = 0) -> dict:
+                        extra_exp: int = 0, era: bool = True) -> dict:
     """Динамическая цена проекта для конкретной страны.
 
     Учитывает: опыт в отрасли (известные школы, уже построенные проекты, факты),
-    ВВП, напряжённость и войну. Возвращает словарь с ценой и множителями.
+    ВВП, напряжённость и войну, а также эпоху РП (в 1930-е цены в разы ниже, чем в 2020-е).
+    Возвращает словарь с ценой и множителями.
     """
     base_exp = _base_exp(iso, domain) if domain else 0
     stored = _stored_exp(iso, domain) if domain else 0
@@ -206,11 +246,12 @@ async def country_price(iso: str, base_cost: float, domain: str = None, gdp: flo
         gdp_val = 0.0
     gfactor = gdp_factor(gdp_val)
     tension, war, risk = risk_factors(iso)
-    cost = float(base_cost) * (1.0 - 0.10 * exp) * gfactor * (1.0 + risk)
-    cost = max(1_000_000, int(round(cost / 100_000.0) * 100_000))
+    ef = era_factor() if era else 1.0
+    cost = float(base_cost) * ef * (1.0 - 0.10 * exp) * gfactor * (1.0 + risk)
+    cost = round_cost(cost)
     return {"cost": cost, "base_cost": float(base_cost), "exp": exp, "known": base_exp,
             "stored": stored, "facts": facts, "gdp": gdp_val, "gdp_factor": gfactor,
-            "tension": tension, "war": war, "risk": risk}
+            "tension": tension, "war": war, "risk": risk, "era_factor": ef}
 
 
 async def analyze(iso: str, text: str):
@@ -246,6 +287,7 @@ async def analyze(iso: str, text: str):
         "years": years, "months": max(1, round(years * 12)), "exp": exp,
         "gdp": price["gdp"], "tension": price["tension"], "war": price["war"], "known": price["known"],
         "stored": price["stored"], "facts": price["facts"], "gdp_factor": gfactor, "risk": risk,
+        "era_factor": price.get("era_factor", 1.0),
     }, None
 
 
@@ -259,11 +301,16 @@ def format_estimate(iso: str, est: dict) -> str:
         known_note = " · есть опыт в отрасли"
     cost_line = f"💰 <b>Ориентировочная стоимость:</b> ${est['cost']:,.0f}".replace(",", " ")
     gdp_line = f"📊 <b>ВВП:</b> ${est['gdp']:,.0f}".replace(",", " ") if est["gdp"] else "📊 ВВП: нет данных"
+    era = float(est.get("era_factor") or 1.0)
+    era_line = (f"🏛 <i>Коэффициент цен эпохи: ×{era:.3f}"
+                + (f" ({get_rp_datetime().get('year')} год РП)" if get_rp_datetime().get("year") else "")
+                + "</i>\n") if abs(era - 1.0) > 0.01 else ""
     return (
         f"🏗 <b>ПРОЕКТ · {esc(ISO_RU.get(iso, iso))}</b>\n"
         f"<b>{esc(est['label'])}</b>\n"
         f"<i>{esc(est['title'])}</i>\n\n"
         f"{cost_line}\n"
+        f"{era_line}"
         f"⏳ <b>Срок:</b> ~{est['years']:.1f} лет РП (~{est['years']:.0f} реальных дней)\n"
         f"🧠 <b>Опыт:</b> {exp}/5 — {level}{known_note}\n"
         f"{gdp_line}\n"

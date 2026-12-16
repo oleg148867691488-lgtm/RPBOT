@@ -556,12 +556,13 @@ async def home_view(iso: str):
               "🔒 — технология ещё не появилась в эту эпоху. Выбери класс кнопкой или нажми "
               "«Собрать свой танк» — школа страны применит свои бонусы и штрафы.", ""]
     rows = []
+    era = projects.era_factor()
     for key in CLASS_ORDER:
         spec = CLASSES[key]
         model = school.get("models", {}).get(key) or spec["name"]
         reasons = reasons_for(iso, key, stats)
         mark = "🔒 " if reasons else ""
-        rows.append([B(f"{mark}{spec['emoji']} {model} · от {statebudget.usd(spec['cost'])}",
+        rows.append([B(f"{mark}{spec['emoji']} {model} · от {statebudget.usd(int(spec['cost'] * era))}",
                        callback_data=f"tnk:view:{key}")])
     rows.append([B("🛠 Собрать свой танк", callback_data="tnk:custom:any")])
     rows.append([B("🔄 Обновить", callback_data="tnk:home"), B("🏠 Моя страна", callback_data="ui:mc")])

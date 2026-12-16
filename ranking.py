@@ -6,6 +6,7 @@ RANKING.PY — топ стран: реальные данные Всемирно
   🧮 РП-модель (economy.py): ВВП, население, армия, военные расходы, бюджет и госдолг
      считаются от базы World Bank на стартовый год с учётом событий, решений, войн и напряжённости;
   📝 анкета игрока (население, ВВП, ВВП на душу, армия) — запасной источник, если банк не дал данных;
+  📊 Maddison Project / OWID — реальные исторические ВВП, ВВП на душу и население до 1960 года;
   ⚔️ вердикты войн: текущая численность армий (после потерь и подкреплений), накопленные потери.
 Для «потерь в войнах» своего реального аналога у банка нет — этот рейтинг строится только по вердиктам.
 """
@@ -24,9 +25,10 @@ ARMY = "MS.MIL.TOTL.P1"          # численность вооружённых
 BUDGET = economy.BUDGET          # РП-бюджет за год
 DEBT = economy.DEBT              # РП-госдолг
 DEBT_PCT = economy.DEBT_PCT      # РП-госдолг к ВВП
-MARK = {"wb": "", "anketa": " 📝", "war": " ⚔️", "rp": " 🧮"}
+MARK = {"wb": "", "anketa": " 📝", "war": " ⚔️", "rp": " 🧮", "hist": " 📊"}
 LEGEND = {"anketa": "📝 данные из анкеты игрока", "war": "⚔️ по вердиктам войн",
-          "rp": "🧮 РП-модель: база World Bank + события, действия и войны"}
+          "rp": "🧮 РП-модель: база World Bank + события, действия и войны",
+          "hist": "📊 Maddison Project / OWID — исторические данные до 1960 (ВВП в ППС 2011$)"}
 
 
 # ---------------------------------------------------------------- накопленные потери (пишет wars.run_verdict)
@@ -114,7 +116,12 @@ def _name(iso: str, fallback: str = "") -> str:
 
 
 async def build_top(code: str, year: int, count: int):
-    """(строки, год данных). Строка: {'iso','name','value','src'}; src — wb | anketa | war | rp. Сортировка по убыванию."""
+    """(строки, год данных). Строка: {'iso','name','value','src'}; src — wb | anketa | war | rp | hist."""
+    if int(year) < 1960 and code != LOSSES:
+        import historybase
+        if historybase.hist_supported(code):
+            return historybase.hist_top_rows(code, year, count), int(year)
+        return [], int(year)
     if code in economy.DYNAMIC_CODES:
         return await economy.build_top(code, year, count)
     pool = max(count * 4, 40)

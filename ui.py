@@ -120,6 +120,11 @@ async def home_screen(user):
     lines = []
     if theme_key == "amethyst":
         lines.append("✦ ✧ 💜 <b>AMETHYST · PREMIUM</b> 💜 ✧ ✦")
+    try:
+        import un as _un
+        un_ok = _un.available()
+    except Exception:
+        un_ok = True
     lines += [hdr(head_emoji, titles[role], subtitles[role]),
               f"{greeting()}, <b>{esc(user.first_name or 'друг')}</b>!", ""]
     if rp["year"]:
@@ -140,7 +145,8 @@ async def home_screen(user):
         [B("🕵️ Операции", callback_data="ui:op"), B("⚖️ Вердикт", callback_data="ui:vd")],
         *([[B("🔮 Панель разработчика" if theme_key == "amethyst" else "🛠 Панель разработчика",
                callback_data="ow:home")]] if panel else []),
-        [B("🏛 Экономика", callback_data="ui:ec"), B("🇺🇳 ООН", callback_data="ui:un")],
+        ([B("🏛 Экономика", callback_data="ui:ec")]
+         + ([B("🇺🇳 ООН", callback_data="ui:un")] if un_ok else [])),
         [B("🕴 Агентство", callback_data="ag:h"), B("📅 Время РП", callback_data="ui:rp")],
         [B("📰 Автоновости", callback_data="anw:home"), B("📖 Помощь", callback_data="ui:hp")],
         [B(f"{theme['emoji'] if theme_key != 'classic' else '🎨'} Тема", callback_data="ui:th"),
@@ -159,11 +165,14 @@ async def top_screen(m: str, n: int, y: int):
     code, kind, label, short, emoji = METRICS[m]
     rows, used = await ranking.build_top(code, y, n)
     anchor = economy.data_base_year()
-    model_note = f" · РП-модель, база {anchor}" if code in economy.DYNAMIC_CODES else ""
-    if anchor < 1960:
-        model_note += " · историческая база"
-    if y > MAX_YEAR:
-        model_note += " · прогноз после 2026"
+    if y < 1960:
+        model_note = " · Maddison/OWID, ППС 2011$" if any(r.get("src") == "hist" for r in rows) else " · исторических данных нет"
+    else:
+        model_note = f" · РП-модель, база {anchor}" if code in economy.DYNAMIC_CODES else ""
+        if anchor < 1960:
+            model_note += " · историческая база"
+        if y > MAX_YEAR:
+            model_note += " · прогноз после 2026"
     lines = [hdr("🏆", f"Топ-{n}: {label}",
                   f"{used} год" + (f" (за {y} данных нет)" if used != y and code != ranking.LOSSES else "") + model_note), ""]
     if rows:
@@ -176,6 +185,10 @@ async def top_screen(m: str, n: int, y: int):
         lines += ["", f"<i>{ranking.legend(rows)}</i>"]
     elif code == ranking.LOSSES:
         lines.append("📭 Пока нет вердиктов войн с потерями.")
+    elif y < 1960:
+        lines.append(f"📭 За {y} год нет исторических данных по этому показателю.")
+        lines.append("До 1960 доступны только <b>ВВП</b>, <b>ВВП на душу</b> и <b>население</b> "
+                     "по базе Maddison/OWID (кнопки показателей ниже).")
     else:
         lines.append("❌ Данные недоступны (World Bank не ответил или нет данных). Попробуй другой год.")
 

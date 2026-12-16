@@ -2,10 +2,12 @@
 WARMAP.PY — реалистичная карта театра войны.
 
 Использует локальные Natural Earth GeoJSON: world_countries.geojson, world_admin1.geojson
-и world_places.geojson. Без интернета рисует контуры стран, настоящие границы областей,
+и world_places.geojson, а для исторических лет РП — упрощённые границы historical-basemaps
+(1900–2010, world_historical.json.gz). Без интернета рисует контуры стран, настоящие границы областей,
 столицы, малые города/посёлки, линию фронта, стрелки, ядерные эпицентры и шлейфы осадков,
 понятную легенду. Pillow обязателен.
 """
+import gzip
 import io
 import json
 import logging
@@ -14,6 +16,7 @@ import os
 import random
 import re
 import unicodedata
+from contextvars import ContextVar
 from functools import lru_cache
 
 import geo
@@ -135,6 +138,12 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _GEO_FILE = os.path.join(_HERE, "world_countries.geojson")
 _ADMIN1_FILE = os.path.join(_HERE, "world_admin1.geojson")
 _PLACES_FILE = os.path.join(_HERE, "world_places.geojson")
+_HIST_FILE = os.path.join(_HERE, "world_historical.json.gz")
+_map_year = ContextVar("warmap_year", default=0)
+HIST_ERA_BOUNDS = ((1907, 1900), (1919, 1914), (1929, 1920), (1937, 1930), (1944, 1938),
+                   (1955, 1945), (1991, 1960), (1999, 1994), (2009, 2000))
+# в карте 1930 года в датасете нет полигона СССР/России — берём его из соседней карты 1938 года
+HIST_BORROW = {1930: (1938, ("RUS",))}
 
 
 # координаты столиц для читаемых маркеров; если страны нет — берём центр страны
@@ -179,7 +188,29 @@ def _font(size: int, bold: bool = False):
     return ImageFont.load_default()
 
 
+HIST_NAME_RU = {
+    "ussr": "СССР", "soviet union": "СССР", "russian empire": "Российская империя",
+    "czechoslovakia": "Чехословакия", "yugoslavia": "Югославия",
+    "ottoman empire": "Османская империя", "austria hungary": "Австро-Венгрия",
+    "empire of japan": "Японская империя", "german empire": "Германская империя",
+    "british raj": "Британская Индия", "dutch east indies": "Голландская Ост-Индия",
+    "french indo china": "Французский Индокитай",
+}
+
+
+def _hist_rec_name(iso, orig):
+    key = str(orig or "").strip().casefold().replace("-", " ")
+    if key in HIST_NAME_RU:
+        return HIST_NAME_RU[key]
+    return ISO_RU.get(str(iso or "").upper()) or orig
+
+
 def _name(iso):
+    iso = str(iso or "").upper()
+    if _map_year.get():
+        rec = _geo_for(_map_year.get()).get(iso)
+        if rec and rec.get("name"):
+            return rec["name"]
     return ISO_RU.get(iso, iso)
 
 
@@ -240,8 +271,39 @@ def _visible(rec, bounds):
     return not (b[2] < bounds[0] or b[0] > bounds[2] or b[3] < bounds[1] or b[1] > bounds[3])
 
 
+def _pick_era(year) -> int:
+    """Ближайшая эпоха исторической карты для года РП (0 — современная карта)."""
+    try:
+        y = int(year or 0)
+    except (TypeError, ValueError):
+        return 0
+    if y <= 0:
+        return 0
+    if y < 1900:
+        return 1900
+    for cutoff, era in HIST_ERA_BOUNDS:
+        if y <= cutoff:
+            return era
+    return 2010
+
+
+def _make_geo_rec(iso: str, name: str, rings: list):
+    clean = []
+    for ring in rings or []:
+        pts = [(float(p[0]), float(p[1])) for p in ring
+               if isinstance(p, (list, tuple)) and len(p) >= 2]
+        if len(pts) >= 3:
+            clean.append(pts)
+    if not clean:
+        return None
+    main = max(clean, key=_ring_area)
+    bb = _ring_bbox(main)
+    label = ((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2)
+    return {"iso": iso, "name": name, "rings": clean, "main": main, "bbox": bb, "label": label}
+
+
 @lru_cache(maxsize=1)
-def _geo():
+def _neo_geo():
     """{ISO: {name, rings, main, bbox, label}} из локального Natural Earth GeoJSON."""
     try:
         with open(_GEO_FILE, "r", encoding="utf-8") as fh:
@@ -286,8 +348,64 @@ def _geo():
     return out
 
 
+@lru_cache(maxsize=1)
+def _hist_maps_raw():
+    try:
+        with gzip.open(_HIST_FILE, "rt", encoding="utf-8") as fh:
+            raw = json.load(fh)
+        years = raw.get("years") if isinstance(raw, dict) else {}
+        return years if isinstance(years, dict) else {}
+    except Exception:
+        log.exception("Не читается world_historical.json.gz — беру современную карту")
+        return {}
+
+
+@lru_cache(maxsize=16)
+def _geo_for(era: int):
+    """Геометрия стран: исторические границы из historical-basemaps или современный Natural Earth."""
+    if not era:
+        return _neo_geo()
+    feats = _hist_maps_raw().get(str(int(era))) or []
+    if not feats:
+        log.warning("Историческая карта %s не найдена — беру современную", era)
+        return _neo_geo()
+    grouped = {}
+    for feat in feats:
+        if not isinstance(feat, dict):
+            continue
+        iso = str(feat.get("iso") or "").upper()
+        if not iso:
+            continue
+        rec = grouped.setdefault(iso, {"name": str(feat.get("name") or iso), "rings": []})
+        rec["rings"].extend(feat.get("rings") or [])
+    out = {}
+    for iso, item in grouped.items():
+        rec = _make_geo_rec(iso, _hist_rec_name(iso, item["name"]), item["rings"])
+        if rec:
+            out[iso] = rec
+    if era in HIST_BORROW:
+        src_era, isos = HIST_BORROW[era]
+        src = _geo_for(src_era)
+        for iso in isos:
+            if iso not in out and iso in src:
+                out[iso] = src[iso]
+    if not out:
+        log.warning("Историческая карта %s пуста — беру современную", era)
+        return _neo_geo()
+    log.info("Historical basemaps %s: образований %d", era, len(out))
+    return out
+
+
+def _geo():
+    return _geo_for(_map_year.get())
+
+
 def _country(iso):
-    return _geo().get(str(iso or "").upper())
+    iso = str(iso or "").upper()
+    rec = _geo().get(iso)
+    if not rec and _map_year.get():
+        rec = _neo_geo().get(iso)
+    return rec
 
 
 def _geom_rings(geom):
@@ -1052,6 +1170,18 @@ def _side_count(resolved, iso):
     return sum(1 for e in resolved or [] if e.get("iso") == iso)
 
 
+def _is_european(rec) -> bool:
+    """Грубая проверка: метрополия в Европе (нужна для экспедиционных войн вроде Италия ↔ Эфиопия)."""
+    if not rec:
+        return False
+    try:
+        x0, y0, x1, y1 = rec["bbox"]
+        lon, lat = (x0 + x1) / 2, (y0 + y1) / 2
+        return -25 <= lon <= 45 and 34 <= lat <= 72 and (x1 - x0) <= 65
+    except Exception:
+        return False
+
+
 def _focus_geo_points(a, b, ctl, text=""):
     """Точки из текста фронта, боёв и достигнутых рубежей — для кадра и меток."""
     pts, seen = [], set()
@@ -1147,7 +1277,8 @@ def _text_country_focus(a, b, front_text=""):
 
 def _theater_geometry(ra, rb, a, b, ctl, resolved, front_text=""):
     """Выбрать кадр: все реальные точки боёв, а не середина океана и не просто упоминание страны."""
-    adj = geo.relation(a, b) in ("border", "region", "near") if a and b else True
+    rel = geo.relation(a, b) if a and b else "unknown"
+    adj = rel in ("border", "region", "near")
     gap = _capital_gap(a, b)
     far = (not adj) or gap > 6000
     actions = _action_points(a, b, ctl, resolved, front_text)
@@ -1174,31 +1305,38 @@ def _theater_geometry(ra, rb, a, b, ctl, resolved, front_text=""):
             return _pad_box(_union_boxes(boxes), 2.0, 1.6), theater, far, adj
         small_rec = ra if (box_a and (not box_b or _bbox_span(box_a)[0] * _bbox_span(box_a)[1] <
                                       _bbox_span(box_b)[0] * _bbox_span(box_b)[1])) else rb
-        small = tuple(small_rec["bbox"]) if small_rec else combined
-        boxes = [small]
-        boxes += [box for box in cboxes if _box_near(box, small, 14)]
-        boxes += [box for box in action_boxes if _box_near(box, small, 18)]
+        # для экспедиционной войны (через море/соседний регион) кадр — по цели/обороне b,
+        # а не по меньшей стране (иначе война Италии с Эфиопией показывалась в Италии)
+        chosen_rec = (rb if (rel == "near" and rb) else small_rec) or rb or ra
+        if rel == "near" and rb and ra and _is_european(rb) and not _is_european(ra):
+            chosen_rec = ra                    # европейская метрополия не должна заслонять колонию/театр
+        base_box = tuple(chosen_rec["bbox"]) if chosen_rec else combined
+        boxes = [base_box]
+        boxes += [box for box in cboxes if _box_near(box, base_box, 14)]
+        boxes += [box for box in action_boxes if _box_near(box, base_box, 18)]
         shared = _shared_border(ra, rb) if ra and rb else []
-        if shared:
+        if shared and rel == "border":
             boxes.append(_union_boxes([(p[0], p[1], p[0], p[1]) for p in shared]))
-        theater = small_rec.get("iso") if small_rec else b
+        theater = chosen_rec.get("iso") if chosen_rec else b
         return _pad_box(_union_boxes(boxes), 2.2, 1.8), theater, far, adj
 
-    # далёкая война: театр определяется по реальным control/боям/рубежам, а не по слову «Вьетнам»
+    # далёкая война: театр — по реальным control/боям/рубежам, иначе цель/оборона b
     scores = {}
     for ac in actions:
         scores[ac["iso"]] = scores.get(ac["iso"], 0.0) + ac["weight"]
     focus_iso = max(scores, key=scores.get) if scores and max(scores.values()) else None
     if not focus_iso:
-        focus_iso = _text_country_focus(a, b, front_text)
-    small_rec = None
-    for rec in (ra, rb):
-        if not rec:
-            continue
-        span = _bbox_span(rec["bbox"])
-        if small_rec is None or span[0] * span[1] < _bbox_span(small_rec["bbox"])[0] * _bbox_span(small_rec["bbox"])[1]:
-            small_rec = rec
-    theater_rec = _country(focus_iso) if focus_iso and _country(focus_iso) else small_rec or rb or ra
+        text_focus = _text_country_focus(a, b, front_text)
+        if text_focus and text_focus == b:
+            focus_iso = text_focus
+    theater_rec = _country(focus_iso) if focus_iso and _country(focus_iso) else None
+    if theater_rec is None:
+        # если одна сторона — европейская метрополия, а другая нет (Италия ↔ Эфиопия, Британия ↔ Индия),
+        # показываем театр в неевропейской стране, даже если сообщение с фронтом ещё пустое
+        if rb and ra and _is_european(rb) and not _is_european(ra):
+            theater_rec = ra
+        else:
+            theater_rec = rb or ra
     theater = theater_rec.get("iso") if theater_rec else (b or a)
 
     if action_boxes:
@@ -2429,8 +2567,29 @@ def _expand_for_strikes(bounds, a, b, theater=None):
     return lon0, lat0, lon1, lat1
 
 
-def build(w: dict):
-    """Вернуть (PNG bytes, caption) или (None, причина)."""
+def build(w: dict, year=None):
+    """Карта войны для эпохи года РП. Возвращает (PNG bytes, caption) или (None, причина)."""
+    rp_year = 0
+    try:
+        rp_year = int(year or 0)
+    except (TypeError, ValueError):
+        rp_year = 0
+    if not rp_year:
+        try:
+            from rptime import get_rp_datetime
+            rp_year = int(get_rp_datetime().get("year") or 0)
+        except Exception:
+            rp_year = 0
+    era = _pick_era(rp_year)
+    token = _map_year.set(era)
+    try:
+        return _build_render(w, era, rp_year)
+    finally:
+        _map_year.reset(token)
+
+
+def _build_render(w: dict, era: int = 0, rp_year: int = 0):
+    """Отрисовка карты; era — год исторических границ (0 — современные)."""
     try:
         from PIL import Image, ImageDraw, ImageFilter
     except Exception as exc:
@@ -2438,6 +2597,12 @@ def build(w: dict):
         return None, "Для карты нужен Pillow. Добавь <code>Pillow</code> в requirements.txt и перезапусти бота."
 
     a, b = w.get("a"), w.get("b")
+    if era:
+        geo_map, neo = _geo(), _neo_geo()
+        for iso in (a, b):
+            iso = str(iso or "").upper()
+            if iso and iso not in geo_map and iso in neo:
+                geo_map[iso] = neo[iso]     # сторона войны, которой нет на исторической карте
     na, nb = _name(a), _name(b)
     ra, rb = _country(a), _country(b)
     if not ra and not rb:
@@ -2654,7 +2819,9 @@ def build(w: dict):
         _text(d, (chip_x + 12, 31), label, _font(13, True), color)
         _text(d, (chip_x + 12, 48), value, _font(17, True), WHITE)
         chip_x += 236
-    _text(d, (W - 510, 104), "NATURAL EARTH · ГРАНИЦЫ · ADMIN-1 · PLACES", _font(13, True), MUTED)
+    source_note = (f"ГРАНИЦЫ · {era} ГОД · HISTORICAL-BASEMAPS" if era else
+                   "NATURAL EARTH · ГРАНИЦЫ · ADMIN-1 · PLACES")
+    _text(d, (W - 510, 104), source_note, _font(13, True), MUTED)
 
     # нижние панели
     fy = MAP[3] + 20
@@ -2699,16 +2866,22 @@ def build(w: dict):
            [(f"A: {_short(ca, 55)}", _font(13), A_EDGE), (f"B: {_short(cb, 55)}", _font(13), B_EDGE)]
            +([(_short(unresolved_txt, 55), _font(11), (255, 174, 104))] if unresolved_txt else []),
            GOLD)
-    _text(d, (MAP[2], H - 4), "Natural Earth · контроль и бои — из вердикта · фронт — граница зон контроля",
+    footer_src = (f"Границы: {era} · Historical Basemaps (aourednik)" if era else "Natural Earth")
+    _text(d, (MAP[2], H - 4), f"{footer_src} · контроль и бои — из вердикта · фронт — граница зон контроля",
           _font(12), (103, 132, 145), anchor="rs")
 
     out = io.BytesIO()
     img.convert("RGB").save(out, format="PNG")
     lines = [f"🗺 <b>Карта войны · {esc(na)} ↔ {esc(nb)}</b>",
              f"🔁 Ход: <b>{w.get('turn') or 0}</b> · 🎯 <b>Театр:</b> {esc(_short(theater_name, 28))}"
-             f"{' · экспедиционный' if is_far else ''}",
-             f"🧭 <b>Фронт:</b> {esc(_short(front_txt, 110))}",
-             f"📈 <b>{esc(shift_txt)}</b>"]
+             f"{' · экспедиционный' if is_far else ''}"]
+    if era:
+        era_line = f"🗓 Границы: <b>{era} год</b>"
+        if rp_year and rp_year != era:
+            era_line += f" <i>(эпоха {rp_year})</i>"
+        lines.append(era_line + " · historical-basemaps")
+    lines += [f"🧭 <b>Фронт:</b> {esc(_short(front_txt, 110))}",
+              f"📈 <b>{esc(shift_txt)}</b>"]
     if ca != "—" or cb != "—":
         parts = []
         if ca != "—":

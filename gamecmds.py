@@ -160,6 +160,9 @@ async def un_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data.pop("pending_un_resolution", None)
         await safe_reply(msg, "❎ Создание резолюции ООН отменено.")
         return
+    if not un.available():
+        await safe_reply(msg, un.unavailable_text())
+        return
     if sub in ("resolution", "резолюция", "propose", "предложить"):
         if not iso:
             await safe_reply(msg, "🏳️ Сначала выбери страну: <code>/mycountry Россия</code>")

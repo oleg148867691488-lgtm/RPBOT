@@ -223,11 +223,12 @@ async def save_fact_from_message(update: Update, context: ContextTypes.DEFAULT_T
     if added and not nrp:
         from actions import analyze_fact           # ИИ-ГМ сам считает влияние новости на защиту страны
         spawn(analyze_fact(msg, tags, fact_text, user))
-        try:
-            import projects
-            await projects.auto_reply(msg, tags, fact_text)
-        except Exception:
-            log.exception("Не удалось разобрать проект из факта")
+        if getattr(C, "PROJECT_AUTO_REPLY", False):
+            try:
+                import projects
+                await projects.auto_reply(msg, tags, fact_text)
+            except Exception:
+                log.exception("Не удалось разобрать проект из факта")
         try:
             import society
             await society.auto_observe(tags, fact_text)
@@ -532,11 +533,28 @@ async def verdict_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ОСНОВНОЙ ОБРАБОТЧИК ТЕКСТА
 # =====================================================================
 
+async def handle_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Запоминает фото/документ без подписи, чтобы /anketa могла взять текст рядом с ним."""
+    msg = getattr(update, "message", None) or getattr(update, "edited_message", None)
+    if not msg or not getattr(msg, "from_user", None) or msg.from_user.is_bot:
+        return
+    try:
+        import anketa
+        anketa.remember_text(msg, msg.caption or msg.text or "")
+    except Exception:
+        log.debug("Не удалось запомнить медиа для анкеты", exc_info=True)
+
+
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
     if not msg or not (msg.text or msg.caption) or not msg.from_user or msg.from_user.is_bot:
         return
     text = msg.text or msg.caption          # новость с фото: текст лежит в подписи
+    try:
+        import anketa
+        anketa.remember_text(msg, text)     # пригодится /anketa, если фото и текст отдельно
+    except Exception:
+        pass
 
     low_cmd = text.strip().lower()
     for word, mod_fn in (("/вар", "war_command"), ("/война", "war_command"), ("/мир", "peace_command")):

@@ -33,7 +33,7 @@ from worldbank import ISO_RU, find_countries
 log = logging.getLogger(__name__)
 
 MAX_PERSONS = 500
-NAME_RE = re.compile(r"^[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё .'’\-]{1,38}[A-Za-zА-Яа-яЁё.]$")
+NAME_RE = re.compile(r"^[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё .'’\-]{1,78}[A-Za-zА-Яа-яЁё.]$")
 START_CAPITAL = 100_000                  # стартовый капитал без профессии-архетипа, $
 CAP_MIN, CAP_MAX = 100, 5e11
 HEADS = re.compile(r"президент|премьер|канцлер|король|королев|царь|император|диктатор|верховн\w+ лидер|глава государства|монарх", re.I)
@@ -216,7 +216,7 @@ def check_name(raw: str, uid: int = None):
     """(чистое имя, None) или (None, ошибка)."""
     name = re.sub(r"\s+", " ", raw or "").strip(" ,")
     if not NAME_RE.match(name) or len(name.split()) < 1:
-        return None, "Имя — 3–40 символов: буквы, пробел, точка, дефис (без цифр, ссылок и эмодзи)."
+        return None, "Имя — 3–80 символов: буквы, пробел, точка, дефис (без цифр, ссылок и эмодзи)."
     key = name.lower()
     custom = wb.custom_countries()
     if key in wb.COUNTRIES or any(v.lower() == key for c, v in ISO_RU.items() if not str(c).startswith("X_")):
@@ -244,7 +244,7 @@ def register(name: str, role: str, citizen: str, uid: int, capital: float = None
         cap0, inf0, fame0 = (arch[2], arch[3], arch[4]) if arch else (START_CAPITAL, 1.0, 0.0)
         rec = {"capital": float(cap0), "influence": float(inf0), "fame": float(fame0), "n": 0, "last": 0, "log": [],
                "income_ts": time.time()}
-    rec.update(name=clean, role=(role or "")[:60], citizen=citizen or "", uid=uid, bio=(bio or "")[:300])
+    rec.update(name=clean, role=(role or "")[:120], citizen=citizen or "", uid=uid, bio=(bio or "")[:800])
     if "skills" not in rec:                                 # навыки по профессии при создании
         rec.pop("xp", None)
         ensure(rec)

@@ -57,7 +57,7 @@ import ships
 import tanks
 import wars
 import worldbank
-from handlers import handle_message, verdict_command
+from handlers import handle_media, handle_message, verdict_command
 from netclient import close_client, get_client
 
 logging.basicConfig(
@@ -126,7 +126,7 @@ async def post_init(app: Application):
         BotCommand("theme", "Темы оформления"),
         BotCommand("notify", "Уведомления об упоминаниях (донат)"),
         BotCommand("mentions", "Архив упоминаний (донат)"),
-        BotCommand("autonews", "Автоновости про свою страну (5/10 в день)"),
+        BotCommand("autonews", "Автоновости про свою страну (донатерам от $7)"),
         BotCommand("verdict", "Вердикт по ситуации"),
         BotCommand("otvet", "Ответ страны на любое обращение"),
         BotCommand("info", "Сводка по стране"),
@@ -380,6 +380,7 @@ def main():
 
     # --- Обычные сообщения (вопросы + #теги) и кнопки меню ---
     app.add_handler(MessageHandler((filters.TEXT | filters.CAPTION) & ~filters.COMMAND, handle_message))
+    app.add_handler(MessageHandler(filters.PHOTO | filters.Document.ALL, handle_media), group=1)
     app.add_handler(CallbackQueryHandler(ui.ui_callback, pattern=r"^ui:"))
     app.add_handler(CallbackQueryHandler(un.callback, pattern=r"^un:"))
     app.add_handler(CallbackQueryHandler(nuclear.callback, pattern=r"^nuc:"))

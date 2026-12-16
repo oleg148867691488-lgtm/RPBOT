@@ -565,10 +565,11 @@ async def home_view(iso: str):
         spec = SHIP_TYPES.get(ship.get("type")) or {}
         rows.append([B(f"{spec.get('emoji', '🚢')} {ship.get('name') or '—'} · {_ship_state_text(ship)[:22]}",
                        callback_data=f"shp:ship:{ship.get('id')}")])
+    era = projects.era_factor()
     for key, spec in SHIP_TYPES.items():
         reasons = reasons_for(iso, key, stats)
         mark = "🔒 " if reasons else ""
-        rows.append([B(f"{mark}{spec['emoji']} {spec['name']} · от {statebudget.usd(spec['cost'])}",
+        rows.append([B(f"{mark}{spec['emoji']} {spec['name']} · от {statebudget.usd(int(spec['cost'] * era))}",
                        callback_data=f"shp:view:{key}")])
     rows.append([B("🛠 Собрать свой корабль", callback_data="shp:custom:any")])
     rows.append([B("🔄 Обновить", callback_data="shp:home"), B("🏠 Моя страна", callback_data="ui:mc")])

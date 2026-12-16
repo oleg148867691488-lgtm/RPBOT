@@ -28,7 +28,7 @@ log = logging.getLogger(__name__)
 
 PAGE = 8                  # игроков на странице меню
 MAX_ORGS = 300            # потолок числа организаций (чтобы не засорили мир)
-NAME_MIN, NAME_MAX = 3, 40
+NAME_MIN, NAME_MAX = 3, 80
 _NAME_OK = re.compile(r"^[\w \-.,'’\"«»()№!+]+$")
 _seen = {}                # user_id -> (username, full_name): чтобы не писать в БД на каждое сообщение
 

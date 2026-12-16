@@ -32,7 +32,12 @@ from worldbank import ISO_RU, find_countries
 log = logging.getLogger(__name__)
 
 MAX_PENDING = 60          # сколько неразобранных анкет держим
-FIELD_MAX = 300           # потолок длины одного поля
+FIELD_MAX = 800           # потолок длины одного поля
+EXTRA_MAX = 1600          # потолок длины дополнительных сведений
+NAME_MAX = 80             # максимум символов в названии/имени анкеты
+_RECENT_TTL = 1800        # сколько секунд помним текст/фото игрока для /anketa
+_RECENT = {}              # (chat_id, user_id) -> (ts, text, photo_file_id, media_group_id)
+_MEDIA_GROUPS = {}        # media_group_id -> (ts, text, photo_file_id)
 
 # ключ → (подписи для карточки, признаки в тексте анкеты). Порядок важен: первое совпадение побеждает.
 COUNTRY_FIELDS = [
@@ -323,13 +328,117 @@ def _parse_line(line, table):
     return None
 
 
+def _looks_like_item_line(value) -> bool:
+    clean = _clean_line(value)
+    if not clean:
+        return False
+    for pat in (_SEP, _DASH_SEP):
+        m = pat.search(clean)
+        if m and 0 < m.start() <= 50:
+            return True
+    return False
+
+
 def _lines(text):
     text = re.sub(r"<br\s*/?>", "\n", str(text or ""), flags=re.I)
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     for line in text.splitlines():
-        # анкета может быть в одну строку: «1) Государство: Дания 2) Флаг: …»
-        for part in re.split(r"(?=\s+\d{1,3}\s*[.)]\s+)", line):
-            if part.strip():
-                yield part
+        chunks = [line]
+        if ";" in line:
+            pieces = re.split(r"\s*;\s*", line)
+            if len(pieces) > 1 and sum(1 for p in pieces if _looks_like_item_line(p)) >= 2:
+                chunks = pieces
+        for chunk in chunks:
+            # анкета может быть в одну строку: «1) Государство: Дания 2) Флаг: …»
+            for part in re.split(r"(?=\s+\d{1,3}\s*[.)]\s+)", chunk):
+                if part.strip():
+                    yield part
+
+
+def _is_header_line(value) -> bool:
+    low = _norm_label(value)
+    if not low:
+        return False
+    if low in ("анкета", "моя анкета", "anketa"):
+        return True
+    if low.startswith("анкета ") or low.startswith("anketa ") or low.startswith("моя анкета "):
+        return True
+    return False
+
+
+_UNKNOWN_RE = re.compile(r"^([^:：=—–\n]{1,60}?)\s*(?::|：|=|—|–|\s-\s)\s*(.+)$")
+
+
+def _unknown_item(raw):
+    clean = _clean_line(raw)
+    if not clean:
+        return None
+    m = _UNKNOWN_RE.match(clean)
+    if not m:
+        return None
+    label = _label_text(m.group(1))
+    val = _clean_value(m.group(2))
+    low = _norm_label(label)
+    if not label or not val or not re.search(r"[A-Za-zА-Яа-яЁё]", label):
+        return None
+    if len(label) > 45 or low in ("http", "https", "www", "t me", "t"):
+        return None
+    return label, val
+
+
+def _header_kind(text: str):
+    head = "\n".join(str(text or "").splitlines()[:5]).lower().replace("ё", "е")
+    if "анкета" not in head and "anketa" not in head:
+        return None
+    if "организац" in head:
+        return "org"
+    if "персонаж" in head or "человек" in head:
+        return "person"
+    if "государств" in head or "стран" in head or "держав" in head:
+        return "country"
+    return None
+
+
+def _extract_by_aliases(text: str, kind: str) -> dict:
+    """Вытащить поля из свободного текста, даже если подписи не с начала строки."""
+    aliases = sorted(_LABEL_ALIASES[kind], key=len, reverse=True)
+    if not aliases:
+        return {}
+    pat = re.compile(r"(?<!\w)(" + "|".join(re.escape(a) for a in aliases) + r")(?!\w)\s*(?::|：|=|—|–|-|\s)\s*", re.I)
+    raw = str(text or "")
+    matches = list(pat.finditer(raw))
+    out = {}
+    for i, m in enumerate(matches):
+        key = _LABEL_ALIASES[kind].get(_norm_label(m.group(1)))
+        if not key:
+            continue
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(raw)
+        val = _clean_value(raw[m.end():end]).strip(" \t\r\n,;•·|")
+        if val and key not in out:
+            out[key] = re.sub(r"\s+", " ", val).strip()[:FIELD_MAX]
+    return out
+
+
+def _guess_name(lines, fields) -> str:
+    if fields.get("name"):
+        return fields.get("name")
+    for raw in lines:
+        clean = _clean_line(raw)
+        if not clean or _is_header_line(clean):
+            continue
+        if _unknown_item(raw) or _looks_like_item_line(clean):
+            continue
+        if 1 <= len(clean.split()) <= 8 and len(clean) <= NAME_MAX and not re.search(r"[.!?;]", clean.rstrip(".")):
+            return _clean_value(clean)[:NAME_MAX]
+    return ""
+
+
+def _clean_extra_line(label, value) -> str:
+    lab = _label_text(label)
+    val = re.sub(r"\s+", " ", _clean_value(value)).strip()
+    if not val or _is_header_line(lab or val):
+        return ""
+    return f"{lab}: {val}" if lab else val
 
 
 def _kind_of_label(label: str):
@@ -344,8 +453,10 @@ def _kind_of_label(label: str):
 
 
 def _run(lines, table):
-    out, cur, cur_cur, name_label = {}, None, "", ""
+    out, extras, cur, cur_cur, cur_extra, name_label = {}, [], None, "", None, ""
     for raw in lines:
+        if _is_header_line(raw):
+            continue
         parsed = _parse_line(raw, table)
         if parsed:
             key, val, label = parsed
@@ -361,18 +472,33 @@ def _run(lines, table):
                     pass
             if key == "name" and not name_label:
                 name_label = label
+            cur_extra = None
             if key not in out:
                 out[key] = val
                 cur, cur_cur = key, lcur
             elif not out.get(key) and val:
                 out[key] = val
                 cur, cur_cur = key, lcur
+            elif val and val != out.get(key):
+                extras.append([label, val])          # повтор поля сохраняем как доп. сведения
+                cur, cur_cur, cur_extra = None, "", len(extras) - 1
             else:
                 cur, cur_cur = None, ""
+            continue
+        unk = _unknown_item(raw)
+        if unk:
+            label, val = unk
+            if not _is_header_line(label):
+                extras.append([label, val])
+                cur, cur_cur, cur_extra = None, "", len(extras) - 1
             continue
         if cur:
             if _NEW_ITEM.match(raw) and (":" in raw or "：" in raw):
                 cur, cur_cur = None, ""                          # это новый неизвестный пункт, не продолжение
+                val = _clean_value(_NEW_ITEM.sub("", raw))
+                if val:
+                    extras.append(["", val])
+                    cur_extra = len(extras) - 1
                 continue
             val = _clean_value(raw)
             if val:
@@ -383,15 +509,25 @@ def _run(lines, table):
                     except Exception:
                         pass
                 out[cur] = (out[cur] + " " + val).strip()    # продолжение значения на след. строках
-    return out, name_label
+            continue
+        if cur_extra is not None:
+            val = _clean_value(raw)
+            if val:
+                extras[cur_extra][1] = (extras[cur_extra][1] + " " + val).strip()
+            continue
+        val = _clean_value(raw)
+        if val:
+            extras.append(["", val])
+            cur_extra = len(extras) - 1
+    return out, name_label, extras
 
 
 def parse(text: str):
     """(вид, {ключ: значение}) или (None, {}) если это не похоже на анкету."""
     lines = list(_lines(text))
-    c, clabel = _run(lines, COUNTRY_FIELDS)
-    o, olabel = _run(lines, ORG_FIELDS)
-    pe, plabel = _run(lines, PERSON_FIELDS)
+    c, clabel, cextra = _run(lines, COUNTRY_FIELDS)
+    o, olabel, oextra = _run(lines, ORG_FIELDS)
+    pe, plabel, pextra = _run(lines, PERSON_FIELDS)
     kind = None
     labels = [label for label in (clabel, olabel, plabel) if label]
     # «Имя» важнее, чем «Страна» (в анкете персонажа это гражданство, а не название государства)
@@ -410,6 +546,8 @@ def parse(text: str):
                 kind = "country"
                 break
     if kind is None:
+        kind = _header_kind(text)
+    if kind is None:
         # если подпись нейтральная («Название») — смотрим, какие поля вообще нашлись
         unique = {
             "country": {"president", "capital", "pop", "army", "gdp", "budget", "continent", "nukes"},
@@ -418,9 +556,32 @@ def parse(text: str):
         }
         groups = {"country": c, "org": o, "person": pe}
         kind = max(groups, key=lambda k: len(groups[k]) + 3 * len(unique[k] & set(groups[k])))
-    fields = {"country": c, "org": o, "person": pe}[kind]
-    fields = {k: re.sub(r"\s+", " ", v).strip()[:FIELD_MAX] for k, v in fields.items()}
-    if not fields.get("name") or len(fields) < 4:
+    fields, name_label, extras = {"country": (c, clabel, cextra), "org": (o, olabel, oextra),
+                                  "person": (pe, plabel, pextra)}[kind]
+    structured = (bool(name_label) or any(_filled(v) for v in fields.values())
+                  or bool(_header_kind(text)) or len(lines) >= 2)
+    # если подписи идут в свободном тексте или распознано мало полей — добираем по словарям
+    if not fields.get("name") or len([k for k in fields if _filled(fields.get(k))]) < 2:
+        got = _extract_by_aliases(text, kind)
+        for k, v in got.items():
+            if not fields.get(k):
+                fields[k] = v
+    if not fields.get("name"):
+        nm = _guess_name(lines, fields)
+        if nm:
+            fields["name"] = nm
+            # эта строка уже стала названием — не дублируем её в доп. сведениях
+            extras = [[lab, val] for lab, val in extras
+                      if lab or _clean_value(val).strip() != nm]
+    fields = {k: re.sub(r"\s+", " ", str(v or "")).strip()[:FIELD_MAX] for k, v in fields.items()}
+    extra_lines = []
+    for label, val in extras:
+        line = _clean_extra_line(label, val)
+        if line and line not in extra_lines:
+            extra_lines.append(line)
+    if extra_lines:
+        fields["_extra"] = "\n".join(extra_lines)[:EXTRA_MAX]
+    if not _filled(fields.get("name")) or not structured:
         return None, {}
     return kind, fields
 
@@ -506,6 +667,95 @@ def _same_name(label: str, name: str, iso: str = None) -> bool:
 
 
 
+# ---------------------------------------------------------------- фото/текст рядом: /anketa и /checkanketa
+
+def _photo_id(msg) -> str:
+    """file_id последней фотографии сообщения или пустая строка."""
+    photos = getattr(msg, "photo", None) if msg is not None else None
+    if not photos:
+        return ""
+    try:
+        return str(photos[-1].file_id or "")
+    except Exception:
+        return ""
+
+
+def remember_text(msg, text=None):
+    """Запомнить текст/подпись и фото автора в чате.
+
+    Нужно, когда игрок отправляет анкету фото+подписью, фото и текст отдельными
+    сообщениями или альбомом: /anketa сможет взять текст, даже если ответили на
+    сообщение с фото без подписи.
+    """
+    if msg is None:
+        return
+    user = getattr(msg, "from_user", None)
+    if user is not None and getattr(user, "is_bot", False):
+        return
+    if text is None:
+        text = getattr(msg, "text", None) or getattr(msg, "caption", None) or ""
+    text = str(text or "").strip()
+    photo = _photo_id(msg)
+    if not text and not photo:
+        return
+    chat = getattr(msg, "chat", None)
+    chat_id = getattr(chat, "id", 0) or 0
+    uid = getattr(user, "id", 0) or 0
+    if not uid and not chat_id:
+        return
+    now = time.time()
+    key = (chat_id, uid)
+    old = _RECENT.get(key)
+    if old and now - old[0] > _RECENT_TTL:
+        old = None
+    mg = str(getattr(msg, "media_group_id", "") or "")
+    if text:
+        photo = photo or (old[2] if old else "")
+        _RECENT[key] = (now, text, photo, mg)
+    elif photo:
+        _RECENT[key] = (now, old[1] if old else "", photo, mg)
+    if mg:
+        prev = _MEDIA_GROUPS.get(mg)
+        if prev and now - prev[0] > _RECENT_TTL:
+            prev = None
+        if text:
+            _MEDIA_GROUPS[mg] = (now, text, photo or (prev[2] if prev else ""))
+        elif photo and prev and not prev[2]:
+            _MEDIA_GROUPS[mg] = (prev[0], prev[1], photo)
+    if len(_RECENT) > 300:
+        for k in sorted(_RECENT, key=lambda x: _RECENT[x][0])[:100]:
+            _RECENT.pop(k, None)
+    if len(_MEDIA_GROUPS) > 200:
+        for k in sorted(_MEDIA_GROUPS, key=lambda x: _MEDIA_GROUPS[x][0])[:100]:
+            _MEDIA_GROUPS.pop(k, None)
+
+
+def media_context(target):
+    """(текст анкеты, file_id фото) из ответа-сообщения или из недавнего сообщения автора."""
+    if target is None:
+        return "", ""
+    direct_text = str(getattr(target, "text", None) or getattr(target, "caption", None) or "").strip()
+    direct_photo = _photo_id(target)
+    now = time.time()
+    user = getattr(target, "from_user", None)
+    chat = getattr(target, "chat", None)
+    key = (getattr(chat, "id", 0) or 0, getattr(user, "id", 0) or 0)
+    rec = _RECENT.get(key)
+    if rec and now - rec[0] > _RECENT_TTL:
+        rec = None
+    if direct_text:
+        photo = direct_photo or (rec[2] if rec and rec[2] else "")
+        return direct_text, photo
+    mg = str(getattr(target, "media_group_id", "") or "")
+    if mg:
+        got = _MEDIA_GROUPS.get(mg)
+        if got and now - got[0] <= _RECENT_TTL and str(got[1] or "").strip():
+            return str(got[1]).strip(), direct_photo or str(got[2] or "")
+    if rec and str(rec[1] or "").strip():
+        return str(rec[1]).strip(), direct_photo or str(rec[2] or "")
+    return "", direct_photo
+
+
 # ---------------------------------------------------------------- хранилище неразобранных анкет
 
 def _pending() -> dict:
@@ -539,8 +789,8 @@ def _take(tok: str):
 # ---------------------------------------------------------------- разбор намерения: куда зачислить
 
 def _country_name_error(name: str):
-    if not (2 <= len(name) <= 40) or not players._NAME_OK.match(name) or not re.search(r"[^\W\d_]", name):
-        return "Название государства: 2–40 символов, только буквы/цифры/пробел и - . , ' « » ( ) № ! +"
+    if not (2 <= len(name) <= NAME_MAX) or not players._NAME_OK.match(name) or not re.search(r"[^\W\d_]", name):
+        return f"Название государства: 2–{NAME_MAX} символов, только буквы/цифры/пробел и - . , ' « » ( ) № ! +"
     return None
 
 
@@ -607,7 +857,13 @@ def _summary(entry: dict, pl: dict, chk: dict = None) -> str:
              f"➡️ {esc(pl['how'].capitalize())}: <b>{esc(pl['label'])}</b>", ""]
     for key, label, _ in _fields(kind):
         if key in f and key != "name":
-            lines.append(f"• {label}: {esc(f[key][:120]) if _filled(f[key]) else '<i>—</i>'}")
+            lines.append(f"• {label}: {esc(f[key][:200]) if _filled(f[key]) else '<i>—</i>'}")
+    extra_lines = [x.strip() for x in str(f.get("_extra") or "").splitlines() if x.strip()]
+    if extra_lines:
+        lines += ["", "📌 <b>Доп. сведения из анкеты:</b>"]
+        lines += [f"• {esc(x[:220])}" for x in extra_lines[:12]]
+        if len(extra_lines) > 12:
+            lines.append(f"… и ещё {len(extra_lines) - 12} строк")
     warn = list(pl["warn"])
     miss = [lab for key, lab, _ in _fields(kind) if key in RECOMMENDED[kind] and not _filled(f.get(key))]
     if miss:
@@ -642,17 +898,25 @@ async def anketa_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not target or not target.from_user or target.from_user.is_bot:
         await safe_reply(msg, "↩️ Ответь командой <code>/anketa</code> на сообщение игрока с анкетой.")
         return
-    kind, fields = parse(target.text or target.caption or "")
+    raw_text, media_photo = media_context(target)
+    kind, fields = parse(raw_text)
     if not kind:
-        await safe_reply(msg, "🤷 Не похоже на анкету. Подойдут, например: <code>1) Государство: Дания</code>, "
-                              "<code>1. Страна — Дания</code> или <code>1) Государство</code> и значение следующей строкой. "
-                              "Для организации — «Название организации», для персонажа — «Имя».")
+        hint = ("🤷 Не похоже на анкету. Подойдут, например: <code>1) Государство: Дания</code>, "
+                "<code>1. Страна — Дания</code> или <code>1) Государство</code> и значение следующей строкой. "
+                "Для организации — «Название организации», для персонажа — «Имя».")
+        if not raw_text:
+            hint += ("\n\n📷 В сообщении только фото без подписи. Отправь анкету текстом с фото "
+                     "(в подписи) или отдельным текстовым сообщением рядом — бот запомнит его для ответа.")
+        else:
+            hint += "\n\n📷 Фото с подписью тоже принимается, как и несколько сообщений с анкетой рядом."
+        await safe_reply(msg, hint)
         return
     user = target.from_user
     entry = {"kind": kind, "fields": fields, "uid": user.id, "username": user.username or "",
              "nick": ("@" + user.username) if user.username else (user.full_name or f"id{user.id}"),
              "full": user.full_name or "", "chat": target.chat_id, "mid": target.message_id,
-             "photo": target.photo[-1].file_id if target.photo else "", "by": admin.id, "ts": int(time.time())}
+             "photo": media_photo or (target.photo[-1].file_id if target.photo else ""),
+             "by": admin.id, "ts": int(time.time())}
     pl = plan(kind, fields)
     chk = await anketacheck.check(kind, fields, pl, entry, get_rp_datetime().get("year"))
     entry["errors"], entry["warns"] = chk["errors"][:8], chk["warns"][:8]            # пригодятся в тексте отказа игроку
@@ -770,6 +1034,10 @@ def render_card(code: str):
                 except Exception:
                     pass
             lines.append(f"• <b>{label}:</b> {esc(v)}")
+    extra_lines = [x.strip() for x in str(prof["f"].get("_extra") or "").splitlines() if x.strip()]
+    if extra_lines:
+        lines += ["", "📌 <b>Доп. сведения:</b>"]
+        lines += [f"• {esc(x)}" for x in extra_lines[:30]]
     return "\n".join(lines), prof.get("flag_photo", "")
 
 
@@ -798,14 +1066,18 @@ async def card_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         except Exception:
             pass
-    await safe_reply(msg, text)
+    from textutils import split_text
+    for part in split_text(text, 3900):
+        await safe_reply(msg, part)
 
 
 async def checkanketa_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """/checkanketa — любой игрок проверяет анкету заранее: ответом на сообщение с ней (или текст сразу после команды)."""
     msg, user = update.effective_message, update.effective_user
     src = msg.reply_to_message
-    text = (src.text or src.caption or "") if src else ""
+    text = ""
+    if src:
+        text, _media = media_context(src)
     if not text:
         raw = msg.text or msg.caption or ""
         text = raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else ""

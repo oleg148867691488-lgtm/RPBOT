@@ -339,7 +339,7 @@ async def real_country_ids() -> set:
 
 
 async def fetch_top(code: str, year: int, count: int):
-    """Возвращает (список записей, год данных). До 1960 — историческая база, после MAX_YEAR — 2026."""
+    """Возвращает (список записей, год данных). До 1960 — Maddison/OWID (ВВП/население), после MAX_YEAR — 2026."""
     year = int(year)
     if year < 1960:
         year = max(1917, year)
@@ -457,7 +457,19 @@ def _label(name: str) -> str:
 
 def register_country(name: str) -> str:
     key = re.sub(r"\s+", " ", name.strip().lower())
-    code = _custom.get(key) or "X_" + re.sub(r"\W+", "_", key.upper()).strip("_")
+    code = _custom.get(key)
+    if not code:
+        import hashlib
+        slug = re.sub(r"\W+", "_", key.upper()).strip("_")
+        if len(slug) <= 32:
+            code = "X_" + slug
+        else:
+            code = "X_" + slug[:24] + "_" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:6]
+        n = 2
+        while code in ISO_RU:                    # длинные/похожие названия не должны перетирать коды
+            tail = hashlib.sha1((key + str(n)).encode("utf-8")).hexdigest()[:6]
+            code = "X_" + slug[:20] + "_" + tail
+            n += 1
     _custom[key] = code
     ISO_RU[code] = _label(name)
     _rebuild()

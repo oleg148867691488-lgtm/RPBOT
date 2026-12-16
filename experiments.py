@@ -348,10 +348,11 @@ async def detail_view(iso: str, key: str):
     emoji, name, base_cost, hours, effect, desc = PROJECTS[key]
     price = await project_price(iso, key, stats)
     p = (st.get("projects") or {}).get(key) or {}
+    era = projects.era_factor()
     lines = [f"{emoji} <b>{esc(name)}</b>", "", esc(desc), "",
              f"💰 Стоимость для <b>{esc(_name(iso))}</b>: <b>{statebudget.usd(price['cost'])}</b>",
-             f"<i>Базовая: {statebudget.usd(base_cost)} · ВВП ×{price['gdp_factor']:.2f} · "
-             f"опыт {price['exp']}/5 · риск +{price['risk'] * 100:.0f}%</i>",
+             f"<i>Базовая для эпохи: {statebudget.usd(int(base_cost * era))} (×{era:.3f}) · "
+             f"ВВП ×{price['gdp_factor']:.2f} · опыт {price['exp']}/5 · риск +{price['risk'] * 100:.0f}%</i>",
              f"⏳ Срок: <b>{hours:.0f} ч</b>",
              f"📈 Эффект: <b>{esc(_effect_text(effect))}</b>",
              requirements_line(iso, key, stats), ""]

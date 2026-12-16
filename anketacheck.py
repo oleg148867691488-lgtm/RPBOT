@@ -305,6 +305,9 @@ async def check(kind: str, fields: dict, plan: dict, entry: dict, year=None) -> 
         out["warns"].append(f"юз в анкете «{f['yuz']}» не совпадает с ником автора @{entry['username']}")
     elif nick:
         out["oks"].append("юз совпадает с автором")
+    extra_lines = [x.strip() for x in str(f.get("_extra") or "").splitlines() if x.strip()]
+    if extra_lines:
+        out["oks"].append(f"доп. сведения учтены: {len(extra_lines)}")
     if kind == "org":
         _check_org(f, out)
     elif kind == "person":
@@ -490,6 +493,17 @@ async def _check_country(f: dict, plan: dict, out: dict, year):
             out["warns"].append(f"гос. бюджет — {share:.0%} от ВВП, обычно 15–50%")
         else:
             out["oks"].append(f"гос. бюджет — {share:.0%} от ВВП: разумно")
+    mp_raw = f.get("military_pct", "")
+    if mp_raw and mp_raw not in ("-", "—", "–", "?"):
+        mp = parse_number(mp_raw)
+        if mp is None:
+            out["warns"].append(f"«Военные расходы (% ВВП)» — не число: «{mp_raw[:20]}»")
+        elif mp < 0 or mp > 40:
+            out["warns"].append(f"«Военные расходы (% ВВП)» {mp:g}% — необычная доля (обычно 1–15%)")
+        elif mp > 15:
+            out["warns"].append(f"военные расходы {mp:g}% ВВП — очень много")
+        else:
+            out["oks"].append(f"военные расходы {mp:g}% ВВП: разумно")
     for pkey, plabel in (("healthcare", "Медицина (% ВВП)"), ("education", "Образование (% ВВП)"),
                          ("transport", "Транспорт (% ВВП)")):
         raw_s = f.get(pkey, "")

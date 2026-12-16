@@ -929,6 +929,16 @@ def war_get(war_id: int):
     return rows[0] if rows else None
 
 
+def war_delete_pair(a: str, b: str) -> int:
+    """Удалить war_state и ходы для пары стран (авто-завершение исторической войны)."""
+    rows = execute("SELECT id FROM war_state WHERE (a = ? AND b = ?) OR (a = ? AND b = ?)", (a, b, b, a))
+    for r in rows:
+        wid = r["id"]
+        execute("DELETE FROM war_moves WHERE war_id = ?", (wid,))
+        execute("DELETE FROM war_state WHERE id = ?", (wid,))
+    return len(rows)
+
+
 def war_add_move(war_id, user_id, user_name, country, text, rp_key: int = 0, rp_label: str = "") -> int:
     with _lock:
         execute("INSERT INTO war_moves (war_id, user_id, user_name, country, text, ts, rp_key, rp_label) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
