@@ -307,6 +307,12 @@ def _country_row(iso, year, base_year, is_current, gdp0, pop0, army0, milex0, de
     tension = float(tension or 0)
     tension_g = 1 - _clip(tension / 100 * 0.12, 0, 0.12) if is_current else 1.0
     cur_g = action_g * war_g * state_g * tension_g
+    if is_current and isinstance(soc_state, dict):
+        _soc = soc_state.get(iso) or {}
+        _ic = _soc.get("ideology_change") if isinstance(_soc, dict) else None
+        if isinstance(_ic, dict):
+            _un = max(0.0, min(100.0, float(_ic.get("unrest") or 0)))
+            cur_g *= max(0.65, 1.0 - _un / 100.0 * 0.35)      # волнения после смены идеологии бьют по экономике
     spend = spending or {}
     sp_health = _clip(float(spend.get("healthcare", 5.0)), 0.0, 30.0)
     sp_edu = _clip(float(spend.get("education", 4.0)), 0.0, 30.0)

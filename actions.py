@@ -13,6 +13,7 @@ import database as db
 import world
 from events import format_event, publish
 from handlers import normal_tag_names
+from histcountries import era_note
 from llm import ask
 from rptime import get_rp_datetime
 from textutils import Cooldown, esc, match_tags, parse_json, shorten
@@ -56,13 +57,14 @@ def clamp_effects(raw: dict) -> dict:
 
 async def judge(iso: str, text: str):
     name = ISO_RU.get(iso, iso)
+    rp_year = get_rp_datetime().get("year")
     names = normal_tag_names(await db.arun(db.get_all_tags))
     matched = match_tags(names, name.lower())
-    facts = await db.arun(db.get_recent_facts, matched, 8, False) if matched else []
+    facts = await db.arun(db.get_recent_facts, matched, 8, False, rp_year) if matched else []
     ctx = "\n".join(f"- {shorten(f['text'], 200)}" for f in facts) or "данных о ресурсах страны нет"
     clean = text.replace("<<<", " ").replace(">>>", " ")
     raw = await ask("summary", [
-        {"role": "system", "content": SYSTEM},
+        {"role": "system", "content": SYSTEM + "\n" + era_note(rp_year)},
         {"role": "user", "content": f"Страна игрока: {name}.\nФакты о стране:\n{ctx}\n"
                                     f"Текущие усиления: {world.cstate(iso)}\nДействие игрока: <<<{clean}>>>"},
     ], temperature=0.2)
@@ -107,9 +109,16 @@ async def run_action(bot, user, iso: str, text: str, chat_id: int = None, thread
 
     if public:
         await publish(bot, format_event("decree", [iso], rp, head, summary))
+    unrest_note = ""
     try:
         import society
         await db.arun(society.observe, iso, text)
+        _amt = 28 if re.search(r"стабил|поряд|реформ|пропаганд|успоко|волнен|протест|идеолог|лояльн|"
+                               r"подав|контроль|цензур|полиц|арми", text, re.I) else 14
+        _eased = await db.arun(society.ease_unrest, iso, _amt, text)
+        if _eased:
+            unrest_note = (f"\n🕊 Волнения после смены идеологии: "
+                           f"{_eased['before']:.0f} → {_eased['after']:.0f}/100")
     except Exception:
         log.exception("Не удалось обновить законы/мобилизацию из действия")
     try:
@@ -130,6 +139,7 @@ async def run_action(bot, user, iso: str, text: str, chat_id: int = None, thread
     if abs(eff["tension"]) >= 0.5:
         lines.append(f"🌡 Напряжённость {eff['tension']:+.0f}")
     body = "\n".join(lines) or "<i>Эффект почти нулевой (уровень уже высок или действие слишком мелкое).</i>"
+    body += unrest_note
     return (f"✅ <b>ГМ принял решение</b>\n<i>{esc(summary)}</i>\n\n{body}{cur_note}\n\n"
             f"<i>{'📢 Опубликовано в мировых новостях. ' if public else '🤫 Тайное решение. '}"
             "Усиления со временем ослабевают.</i>"), True

@@ -326,7 +326,14 @@ async def _get_json(url: str, params: dict, timeout: float = 20.0):
 
 async def fetch_indicator(iso3: str, code: str, kind: str, year: int = None):
     """Последнее доступное значение показателя (не позже указанного года)."""
-    requested = int(year or datetime.now().year)
+    requested = int(year or 0)
+    if not requested:
+        try:
+            from rptime import get_rp_datetime
+            requested = int(get_rp_datetime().get("year") or 0)
+        except Exception:
+            requested = 0
+    requested = requested or datetime.now().year
     if requested < 1960:
         requested = max(1917, requested)
         import historybase
@@ -354,14 +361,30 @@ async def fetch_indicator(iso3: str, code: str, kind: str, year: int = None):
     return None
 
 
-async def get_economic_context(text: str):
-    iso = find_country(text)
+async def get_economic_context(text: str, year: int = None):
+    """Экономическая справка строго на нужный год: год из параметра, из текста или текущий год РП."""
+    try:
+        y = int(year or 0)
+    except (TypeError, ValueError):
+        y = 0
+    if not y:
+        m = re.search(r"\b(19\d{2}|20\d{2})\b", text or "")
+        if m:
+            try:
+                y = int(m.group(1))
+            except ValueError:
+                y = 0
+    if not y:
+        try:
+            from rptime import get_rp_datetime
+            y = int(get_rp_datetime().get("year") or 0)
+        except Exception:
+            y = 0
+    iso = find_country(text, year=y or None)
     ind = find_indicator(text)
     if not iso or not ind:
         return None
-    m = re.search(r"\b(19\d{2}|20\d{2})\b", text)
-    year = int(m.group(1)) if m else None
-    result = await fetch_indicator(iso, ind[0], ind[1], year)
+    result = await fetch_indicator(iso, ind[0], ind[1], y or None)
     return f"[ДАННЫЕ WORLD BANK]: {result}" if result else None
 
 
@@ -533,6 +556,22 @@ def register_country(name: str) -> str:
     return code
 
 
+def unregister_country(code: str) -> str:
+    """Убрать новую/добавленную страну из реестра. Возвращает её название или пустую строку."""
+    code = str(code or "").upper()
+    if not code:
+        return ""
+    keys = [k for k, c in _custom.items() if str(c or "").upper() == code]
+    if not keys:
+        return ""
+    name = ISO_RU.get(code) or keys[0]
+    for key in keys:
+        _custom.pop(key, None)
+    ISO_RU.pop(code, None)
+    _rebuild()
+    return str(name)
+
+
 def load_custom(raw):
     if not raw:
         return
@@ -540,6 +579,11 @@ def load_custom(raw):
         data = json.loads(raw)
     except ValueError:
         return
+    if not isinstance(data, dict):
+        return
+    for old_code in set(_custom.values()):
+        ISO_RU.pop(old_code, None)
+    _custom.clear()
     for key, code in data.items():
         _custom[key] = code
         ISO_RU[code] = _label(key)

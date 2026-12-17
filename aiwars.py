@@ -11,7 +11,8 @@ AIWARS.PY — войны, союзы, перемирия и аннексии с�
   • Союзники учитываются: свободные союзники сами решают, вступать ли им в войну (могут отказаться); союзник-игрок решает сам.
   • Свободные страны сами заключают перемирие или мир, а при полном разгроме победитель может аннексировать проигравшего.
     Страны с игроками ИИ сам не мирит и не аннексирует.
-  • Союзы тоже можно заключать: страна может не захотеть союза.
+  • Исторические союзы задаются каталогом по годам (histallies.py); случайные
+    автосоюзы ИИ отключены, чтобы в 1937 не появлялись союзы с несуществовавшими странами.
 """
 import json
 import logging
@@ -29,6 +30,7 @@ import geo
 import database as db
 import world
 from auth import is_developer, is_staff, staff_ids
+from histcountries import country_exists
 from llm import ask
 from rptime import get_rp_datetime
 from textutils import esc, parse_json, shorten
@@ -40,13 +42,20 @@ log = logging.getLogger(__name__)
 MSK = timezone(timedelta(hours=3))
 WINDOW = (6, 22)                      # объявления и новости ИИ-стран: с 06:00 до 22:00 по Москве
 ASK_PLAYER_MIN, ASK_FREE_MIN = 15, 60
-P_WAR, P_ALLY = 0.006, 0.004          # шанс за тик (10 минут): примерно 0.9 войны и 0.5 союза в день
+P_WAR, P_ALLY = 0.006, 0.0            # автосоюзы ИИ отключены: реестр союзов — исторический (histallies.py)
 UPDATE_EVERY = 4 * 3600
 MODES = {"off": "⏸ выключены", "approve": "✋ с подтверждением админа", "auto": "🤖 сами"}
 
 
 def _name(iso: str) -> str:
     return ISO_RU.get(iso, iso)
+
+
+def _rp_year() -> int:
+    try:
+        return int(get_rp_datetime().get("year") or 0)
+    except Exception:
+        return 0
 
 
 def _get(key, default):
@@ -78,12 +87,34 @@ def annexed() -> dict:
 # ---------------------------------------------------------------- союзы
 
 def alliances() -> list:
-    return [tuple(p) for p in _get("alliances", []) if len(p) == 2]
+    raw = _get("alliances", [])
+    if not isinstance(raw, list):
+        return []
+    rows = [tuple(p) for p in raw if isinstance(p, (list, tuple)) and len(p) == 2]
+    y = _rp_year()
+    if y:
+        out = []
+        for a, b in rows:
+            a, b = str(a or "").upper(), str(b or "").upper()
+            if not a or not b or a == b:
+                continue
+            if not (country_exists(a, y) and country_exists(b, y)):
+                continue
+            if (a, b) in out or (b, a) in out:
+                continue
+            out.append((a, b))
+        rows = out
+    return rows
 
 
 def allies_of(iso: str, with_blocs: bool = True) -> set:
-    """Союзники страны: парные союзы + остальные члены её живых блоков (НАТО и др., см. blocs.py)."""
+    """Союзники страны: парные союзы + гарантии безопасности + члены её живых блоков (НАТО и др.)."""
     pairs = {b if a == iso else a for a, b in alliances() if iso in (a, b)}
+    try:
+        import guarantees
+        pairs |= guarantees.related(iso)
+    except Exception:
+        log.debug("Не удалось учесть гарантии безопасности", exc_info=True)
     if with_blocs:
         import blocs
         pairs |= blocs.allies(iso)
@@ -476,9 +507,21 @@ async def _simulate(bot):
 # ---------------------------------------------------------------- союзы
 
 async def propose_alliance(bot, a: str, b: str, force: bool = False) -> tuple:
-    """Страна может не захотеть союза. force — решение админа."""
+    """Страна может не захотеть союза. force — решение админа (в т.ч. альтернативная история)."""
     if b in allies_of(a):
         return False, "Они уже союзники."
+    y = _rp_year()
+    for iso in (a, b):
+        if y and not country_exists(iso, y):
+            return False, f"{_name(iso)} не существует в {y} году — такой союз невозможен."
+    if not force and y:
+        try:
+            import histallies
+            if not histallies.is_historical_pair(a, b, y):
+                return False, (f"В {y} году такого союза не было. Для альтернативной истории "
+                               "админ может добавить <code>force</code>.")
+        except Exception:
+            log.debug("Не удалось проверить историчность союза", exc_info=True)
     if not force and (suzerain_of(a) or suzerain_of(b)):
         return False, "Вассал не ведёт внешней политики и не заключает союзов сам."
     occ = occupied()
@@ -660,7 +703,17 @@ async def vassals_command(update, context):
 
 async def alliances_command(update, context):
     al = alliances()
-    await safe_reply(update.effective_message, ("🤝 <b>Союзы</b>\n" + "\n".join(f"• {esc(_name(a))} — {esc(_name(b))}" for a, b in al)) if al
+    lines = [f"• {esc(_name(a))} — {esc(_name(b))}" for a, b in al]
+    try:
+        import guarantees
+        gs = guarantees.list_given()
+        if gs:
+            lines.append("")
+            lines.append("🛡 <b>Гарантии безопасности:</b>")
+            lines += [f"• {esc(_name(by))} гарантирует защиту {esc(_name(t))}" for by, t, _y in gs]
+    except Exception:
+        pass
+    await safe_reply(update.effective_message, ("🤝 <b>Союзы</b>\n" + "\n".join(lines)) if lines
                      else "🤝 Союзов пока нет.")
 
 

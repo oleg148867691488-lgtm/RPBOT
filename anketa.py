@@ -1022,9 +1022,22 @@ def render_card(code: str):
     prof = world._load("profiles", {}).get(code)
     if not prof:
         return None
-    lines = [f"🗂 <b>{esc(ISO_RU.get(code, code))}</b> · { {'country': 'государство', 'org': 'организация', 'person': 'персонаж'}[prof['kind']] }", ""]
-    for key, label, _ in _fields(prof["kind"]):
-        v = prof["f"].get(key)
+    kind = prof.get("kind") or "country"
+    if kind not in ("country", "org", "person"):
+        kind = "country"
+    kind_ru = {"country": "государство", "org": "организация", "person": "персонаж"}[kind]
+    lines = [f"🗂 <b>{esc(ISO_RU.get(code, code))}</b> · {kind_ru}", ""]
+    fields = dict(prof.get("f") or {})
+    if kind == "country":
+        try:
+            import society
+            for _k, _v in society.profile_fields(code).items():
+                if not _filled(fields.get(_k)) and _filled(_v):
+                    fields[_k] = _v
+        except Exception:
+            pass
+    for key, label, _ in _fields(kind):
+        v = fields.get(key)
         if v and key not in ("name", "yuz") and _filled(v):
             if key in ("gdp", "gdp_pc", "budget", "capital"):
                 try:
@@ -1034,7 +1047,7 @@ def render_card(code: str):
                 except Exception:
                     pass
             lines.append(f"• <b>{label}:</b> {esc(v)}")
-    extra_lines = [x.strip() for x in str(prof["f"].get("_extra") or "").splitlines() if x.strip()]
+    extra_lines = [x.strip() for x in str(fields.get("_extra") or "").splitlines() if x.strip()]
     if extra_lines:
         lines += ["", "📌 <b>Доп. сведения:</b>"]
         lines += [f"• {esc(x)}" for x in extra_lines[:30]]

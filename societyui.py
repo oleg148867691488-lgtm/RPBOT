@@ -68,6 +68,12 @@ async def home_view(iso: str):
              f"<i>{esc(level[4])}</i>", ""]
     if rp_year:
         lines += [f"<i>Базовые идеология, политики и законы заполнены по эпохе ({rp_year}); их можно изменить кнопками.</i>", ""]
+    ch = society.ideology_change_info(iso)
+    if ch and float(ch.get("unrest") or 0) > 0:
+        lines += [f"⚠️ <b>Волнения после смены идеологии:</b> {float(ch.get('unrest') or 0):.0f}/100 "
+                  f"({esc(ch.get('from') or '—')} → {esc(ch.get('to') or '—')})",
+                  "   <i>Подавляйте волнения действиями <code>/action</code>, военным положением или цензурой; "
+                  "иначе начнётся восстание, а при новом восстании вернётся прежняя идеология.</i>", ""]
     if not editable:
         lines += ["<i>Идеологию и расходы ВВП можно менять только у государства, а не у организации/персонажа.</i>", ""]
     lines.append("<b>Расходы (% ВВП):</b>")
@@ -77,6 +83,10 @@ async def home_view(iso: str):
     lines.append("")
     if s.get("laws"):
         lines.append("📜 <b>Законы:</b> " + esc("; ".join(s["laws"][-4:])))
+    if s.get("policies"):
+        lines.append("⚖️ <b>Политики:</b> " + esc(", ".join(
+            f"{society.POLICY_TITLES[k]} — {society._policy_level(k, v)[1]}"
+            for k, v in s["policies"].items() if society._policy_level(k, v))))
 
     lines += ["", "Выбери уровень мобилизации — это сразу изменит армию, экономику и напряжение.",
               "Идеология и доли ВВП меняются кнопками ниже и сохраняются в карточке страны.", ""]
@@ -117,6 +127,12 @@ async def ideology_view(iso: str):
     lines = [f"🏛 <b>ИДЕОЛОГИЯ · {esc(_name(iso))}</b>", "",
              f"Сейчас: <b>{esc(current or '—')}</b>", "",
              "Выбери идеологию кнопкой — она сразу сохранится в карточке страны.", ""]
+    ch = society.ideology_change_info(iso)
+    if ch and float(ch.get("unrest") or 0) > 0:
+        lines += [f"⚠️ <b>Волнения:</b> {float(ch.get('unrest') or 0):.0f}/100 после смены идеологии "
+                  f"({esc(ch.get('from') or '—')} → {esc(ch.get('to') or '—')}).",
+                  "   <i>Резкая смена идеологии даёт большой удар по стабильности; если не подавлять волнения "
+                  "(<code>/action</code>, военное положение, цензура), может начаться восстание.</i>", ""]
     btns = []
     for idx, (name, desc) in enumerate(opts):
         mark = "✅ " if name == current else ""

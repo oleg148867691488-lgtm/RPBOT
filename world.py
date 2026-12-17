@@ -470,14 +470,26 @@ def reset_players_and_wars():
     """Очистка всей памяти: страны игроков и войны (вместе с союзами, вассалами и аннексиями) сбрасываются вместе с фактами."""
     for key, empty in (("mycountry", "{}"), ("wars", "[]"), ("war_allies", "{}"), ("aiwar_state", "{}"), ("aiwar_req", "{}"),
                        ("hist_wars_seeded", "[]"), ("hist_wars_closed", "[]"), ("hist_wars_year", ""),
+                       ("hist_alliances_seeded", "[]"), ("hist_alliances_year", ""),
+                       ("guarantees_state", "{}"),
                        ("alliances", "[]"), ("vassals", "{}"), ("annexed", "{}"), ("war_losses", "{}"),
                        ("society", "{}"), ("army_march", "{}"), ("nuclear", "{}"), ("experiments", "{}"),
                        ("nuclear_strikes", "[]"), ("war_verdict_history", "{}")):
         db.set_setting(key, empty)
+    for key in ("blocs", "bloc_apps", "bloc_app_seq"):
+        db.delete_setting(key)                                # блоки пересоберутся под текущий год РП
     db.execute("DELETE FROM war_moves")
     db.execute("DELETE FROM war_state")
     import players
     players.reset_orgs()                                      # организации игроков и сохранённые ники тоже
+    try:
+        from rptime import get_rp_datetime
+        y = int(get_rp_datetime().get("year") or 0)
+        if y:
+            import histallies
+            histallies.sync(y, reset=True)                    # в новом вайпе — только союзы этой эпохи
+    except Exception:
+        log.exception("Не удалось засеять исторические союзы после сброса мира")
 
 
 def intel_level(iso: str) -> int:

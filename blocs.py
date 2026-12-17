@@ -44,10 +44,12 @@ def _name(iso: str) -> str:
 
 # ---------------------------------------------------------------- хранение
 
-def _seed() -> dict:
+def _seed(year=None) -> dict:
     try:
-        from rptime import get_rp_datetime
-        year = get_rp_datetime().get("year") or 2026
+        if year is None:
+            from rptime import get_rp_datetime
+            year = get_rp_datetime().get("year") or 2026
+        year = int(year)
     except Exception:
         year = 2026
     members = [i for i, y in NATO_SEED if y <= year]
@@ -71,6 +73,54 @@ def all_blocs() -> dict:
 
 def save(blocs: dict):
     db.set_setting("blocs", json.dumps(blocs, ensure_ascii=False))
+
+
+def sync_year(year, reset: bool = False) -> dict:
+    """Привести блоки к эпохе: НАТО — по году вступления членов, несуществующие страны убрать.
+    При вайпе/смене эпохи (reset=True) кастомные блоки стираются и остаётся исторический набор."""
+    try:
+        y = int(year or 0)
+    except (TypeError, ValueError):
+        y = 0
+    if reset:
+        seed = _seed(y if y else 2026)
+        save(seed)
+        db.set_setting("bloc_apps", "{}")
+        return seed
+    blocs = all_blocs()
+    changed = False
+    seed = _seed(y if y else 2026)
+    old = blocs.get("nato")
+    if seed:
+        new = {"name": (old or {}).get("name") or "НАТО",
+               "members": list(seed["nato"]["members"]), "leader": "USA",
+               "active": bool((old or {}).get("active", True)),
+               "former": [x for x in ((old or {}).get("former") or [])
+                          if x not in seed["nato"]["members"]]}
+        if old != new:
+            blocs["nato"] = new
+            changed = True
+    elif old is not None:
+        blocs.pop("nato", None)
+        changed = True
+    try:
+        from histcountries import country_exists
+        if y:
+            for _k, b in list(blocs.items()):
+                mem = list(b.get("members") or [])
+                kept = [m for m in mem if country_exists(m, y)]
+                if kept != mem:
+                    b["members"] = kept
+                    changed = True
+                if b.get("leader") not in kept:
+                    if b.get("active"):
+                        b["active"] = False
+                        changed = True
+    except Exception:
+        log.debug("Не удалось отфильтровать блоки по эпохе", exc_info=True)
+    if changed:
+        save(blocs)
+    return blocs
 
 
 def _key(name: str) -> str:

@@ -33,6 +33,7 @@ import events
 import agency
 import access
 import adminpanel
+import guarantees
 import agencyui
 import ownerpanel
 import peace
@@ -121,6 +122,11 @@ async def post_init(app: Application):
     persons.load()                                                       # и имён персонажей
     import geo
     geo.load_dynamic(db.get_setting("geo_custom"))                       # новые государства после референдумов
+    try:
+        import histallies
+        await db.arun(histallies.tick)                                   # союзы и блоки — по году РП
+    except Exception:
+        log.exception("Не удалось синхронизировать исторические союзы при запуске")
     await app.bot.set_my_commands([
         BotCommand("menu", "Главное меню"),
         BotCommand("help", "Помощь"),
@@ -401,6 +407,7 @@ def main():
     app.add_handler(CallbackQueryHandler(autonews.callback, pattern=r"^anw:"))
     app.add_handler(CallbackQueryHandler(anketa.callback, pattern=r"^an:"))
     app.add_handler(CallbackQueryHandler(blocs.callback, pattern=r"^bl:"))
+    app.add_handler(CallbackQueryHandler(guarantees.callback, pattern=r"^gt:"))
     app.add_handler(CallbackQueryHandler(persons.callback, pattern=r"^pd:"))
     app.add_handler(CallbackQueryHandler(wars.war_callback, pattern=r"^war:"))
     app.add_handler(CallbackQueryHandler(cmd.menu_callback, pattern=r"^menu_"))

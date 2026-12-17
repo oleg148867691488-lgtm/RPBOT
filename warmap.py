@@ -2013,11 +2013,14 @@ def _draw_regions(img, proj, a, b):
         rows = _admin1().get(iso) or []
         if rows:
             for row in rows:
+                lon, lat = row["label"][0], row["label"][1]
+                if not _point_in_rec(lon, lat, rec):
+                    continue                      # провинции занятой/чужой территории не подписываем
                 for ring in row.get("rings") or []:
                     pts = proj.ring(ring)
                     if len(pts) >= 3:
                         _dashed(od, pts + [pts[0]], (128, 166, 172, 105), width=1, dash=4, gap=6)
-                labels.append((row["label"][0], row["label"][1], row["name"]))
+                labels.append((lon, lat, row["name"]))
         else:
             for name, poly in _voronoi_cells(iso, rec):
                 pts = proj.ring(poly)
@@ -2912,14 +2915,64 @@ def _boxes_intersect(a, b) -> bool:
     return a[2] > b[0] and a[0] < b[2] and a[3] > b[1] and a[1] < b[3]
 
 
-def _prepare_render_geo(w: dict, era: int):
-    """Копия геометрии на один рендер: алиасы исторических кодов и Корея без наложения на Японию."""
+def _is_manchuria_ring(ring) -> bool:
+    """Кусок Маньчжурии в карте 1930 года (северо-восток Китая)."""
+    try:
+        x0, y0, x1, y1 = _ring_bbox(ring)
+    except Exception:
+        return False
+    return x1 > 128.0 and x0 > 110.0 and y0 > 35.0 and y1 > 48.0
+
+
+def _point_in_rec(lon: float, lat: float, rec: dict) -> bool:
+    """Точка внутри геометрии страны (с запасом по bbox, если контур упрощён)."""
+    if not rec:
+        return False
+    rings = [r for r in (rec.get("rings") or []) if len(r) >= 3]
+    if not rings:
+        return False
+    if any(_point_in_ring(lon, lat, r) for r in rings):
+        return True
+    bb = rec.get("bbox") or (0, 0, 0, 0)
+    return bb[0] - 0.35 <= lon <= bb[2] + 0.35 and bb[1] - 0.35 <= lat <= bb[3] + 0.35 and \
+        any(_ring_point_dist2(r, lon, lat) < 0.6 ** 2 for r in rings)
+
+
+def _prepare_render_geo(w: dict, era: int, rp_year: int = 0):
+    """Копия геометрии на один рендер: алиасы, Маньчжурия 1932–1937 и Корея без наложения на Японию."""
     if not era:
         return None
     try:
         geo_map = dict(_geo_for(era))
         neo = _neo_geo()
         sides = {str(w.get("a") or "").upper(), str(w.get("b") or "").upper()} - {""}
+        # 1932–1937: Маньчжурия уже Маньчжоу-го под контролем Японии, а не Китай.
+        try:
+            y_rp = int(rp_year or 0)
+        except (TypeError, ValueError):
+            y_rp = 0
+        if era == 1930 and 1932 <= y_rp <= 1937:
+            chn = geo_map.get("CHN")
+            if chn:
+                rings = list(chn.get("rings") or [])
+                manch = [r for r in rings if _is_manchuria_ring(r)]
+                rest = [r for r in rings if not _is_manchuria_ring(r)]
+                if manch and rest:
+                    rec_chn = _make_geo_rec("CHN", chn.get("name") or ISO_RU.get("CHN", "Китай"), rest)
+                    if rec_chn:
+                        rec_chn["owner"] = chn.get("owner", "")
+                        geo_map["CHN"] = rec_chn
+                    if "H_MANCHUKUO" in sides:
+                        rec_m = _make_geo_rec("H_MANCHUKUO", ISO_RU.get("H_MANCHUKUO", "Маньчжоу-го"), manch)
+                        if rec_m:
+                            geo_map["H_MANCHUKUO"] = rec_m
+                    else:
+                        jpn = geo_map.get("JPN")
+                        j_rings = list((jpn or {}).get("rings") or []) + manch
+                        rec_jpn = _make_geo_rec("JPN", (jpn or {}).get("name") or ISO_RU.get("JPN", "Япония"), j_rings)
+                        if rec_jpn:
+                            rec_jpn["owner"] = (jpn or {}).get("owner", "")
+                            geo_map["JPN"] = rec_jpn
         for iso in list(sides):
             if iso in geo_map:
                 continue
@@ -2990,7 +3043,7 @@ def build(w: dict, year=None):
     token = _map_year.set(era)
     geo_token = None
     try:
-        geo_map = _prepare_render_geo(w, era)
+        geo_map = _prepare_render_geo(w, era, rp_year)
         if geo_map is not None:
             geo_token = _geo_override.set(geo_map)
         return _build_render(w, era, rp_year)

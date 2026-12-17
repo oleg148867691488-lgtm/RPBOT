@@ -276,6 +276,74 @@ def _is_war(iso: str, y: int) -> bool:
     return False
 
 
+def _conscription_for(iso: str, y: int, ideology: str) -> str:
+    """Историческая воинская обязанность/призыв по стране и году: volunteer | limited | universal."""
+    iso = str(iso or "").upper()
+    if iso == "USA":
+        return "limited" if (1917 <= y <= 1918 or 1940 <= y <= 1973) else "volunteer"
+    if iso == "GBR":
+        return "limited" if (1916 <= y <= 1918 or 1939 <= y <= 1960) else "volunteer"
+    if iso in ("CAN", "AUS", "NZL", "ZAF", "IRL"):
+        if 1939 <= y <= 1945 and iso in ("CAN", "NZL", "AUS"):
+            return "limited"
+        return "volunteer"
+    if iso == "FRA":
+        return "universal" if y <= 2001 else "volunteer"
+    if iso == "DEU":
+        if 1914 <= y <= 1918 or 1935 <= y <= 1945 or 1955 <= y <= 2010:
+            return "universal"
+        return "limited" if 1919 <= y <= 1934 else "volunteer"
+    if iso == "ITA":
+        return "universal" if y <= 2004 else "volunteer"
+    if iso == "JPN":
+        return "universal" if y <= 1945 else "volunteer"
+    if iso == "RUS":
+        return "universal" if y <= 1991 else "limited"
+    if iso in ("UKR", "BLR", "KAZ", "UZB", "KGZ", "TJK", "TKM", "ARM", "AZE", "GEO", "MDA"):
+        return "universal" if y <= 1991 else "limited"
+    if iso in ("EST", "LVA", "LTU"):
+        return "limited"
+    if iso == "CHN":
+        return "limited" if y >= 1933 else "volunteer"
+    if iso == "PRK":
+        return "universal"
+    if iso == "KOR":
+        return "limited"
+    if iso == "ISR":
+        return "universal" if y >= 1948 else "volunteer"
+    if iso in ("POL", "HUN", "ROU", "BGR", "GRC", "TUR", "H_YUGOSLAVIA", "SRB", "HRV", "SVN",
+               "BIH", "MKD", "MNE", "CZE", "SVK", "AUT", "ESP", "PRT", "NLD", "BEL", "DNK",
+               "NOR", "SWE", "FIN", "CHE"):
+        early_vol = {"ESP": 2002, "PRT": 2004, "NLD": 1997, "BEL": 1995, "AUT": 2006,
+                     "CZE": 2005, "SVK": 2006, "HUN": 2004, "ROU": 2007, "BGR": 2007, "POL": 2009}
+        if iso in early_vol and y >= early_vol[iso]:
+            return "volunteer"
+        if iso == "SWE":
+            if y >= 2018:
+                return "limited"
+            if y >= 2010:
+                return "volunteer"
+            return "universal"
+        if iso in ("DNK", "NOR", "FIN", "CHE", "GRC", "TUR"):
+            return "limited" if y >= 1991 else "universal"
+        return "universal" if y <= 1991 else "limited"
+    if iso in ("IRN", "IRQ", "SYR", "EGY", "SAU", "LBY", "DZA", "MAR", "TUN", "JOR", "LBN", "YEM",
+               "ARE", "QAT", "KWT", "BHR", "OMN", "AFG", "PAK", "BGD", "LKA", "NPL", "MMR",
+               "THA", "IDN", "PHL", "VNM", "LAO", "KHM", "MYS", "SGP"):
+        if iso in ("IRN", "IRQ", "SYR", "EGY", "KOR") and y <= 1991:
+            return "universal"
+        return "limited"
+    if iso in ("BRA", "ARG", "CHL", "COL", "PER", "MEX", "VEN", "ECU", "BOL", "PRY", "URY"):
+        return "limited"
+    if ideology in ("Нацизм", "Фашизм", "Коммунизм", "Сталинизм", "Милитаризм"):
+        return "universal"
+    if y <= 1945:
+        return "limited"
+    if ideology in ("Либеральная демократия", "Социал-демократия", "Консерватизм", "Конституционная монархия"):
+        return "limited" if y <= 1995 else "volunteer"
+    return "limited"
+
+
 def _policies_for(iso: str, y: int, ideology: str) -> dict:
     war = _is_war(iso, y)
     p = {"conscription": "volunteer", "economy": "civil", "order": "free", "press": "free"}
@@ -312,6 +380,7 @@ def _policies_for(iso: str, y: int, ideology: str) -> dict:
         p.update(conscription="universal" if war else "limited",
                  economy="war" if war else "mixed",
                  order="restricted", press="censored")
+    p["conscription"] = _conscription_for(iso, y, ideology)
     if war:
         if p["conscription"] == "volunteer":
             p["conscription"] = "limited"
@@ -331,7 +400,7 @@ def _laws_for(iso: str, y: int, ideology: str) -> list:
         return laws[-6:]
     if iso == "ITA" and 1922 <= y <= 1943:
         return ["Фашистская диктатура", "Однопартийная система", "Корпоративная система", "Государственная пропаганда"]
-    if iso in _LEFT or (iso in ("H_USSR", "H_RSFSR", "RUS") and 1918 <= y <= 1991):
+    if (iso in ("H_USSR", "H_RSFSR", "RUS")) and 1918 <= y <= 1991:
         laws = ["Однопартийная система", "Плановая экономика", "Государственная пропаганда"]
         if 1928 <= y <= 1953:
             laws += ["Индустриализация", "Коллективизация"]

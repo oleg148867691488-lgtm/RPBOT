@@ -16,6 +16,7 @@ import time
 import aiwars
 import database as db
 import world
+from histcountries import era_note
 from historydata import H
 from llm import ask
 from rptime import get_rp_datetime
@@ -76,7 +77,7 @@ def _name(i):
     return ISO_RU.get(i, i)
 
 
-async def _context(actors: list, check_text: str) -> str:
+async def _context(actors: list, check_text: str, year=None) -> str:
     lines = []
     t, occ = world.tension(), aiwars.occupied()
     for iso in actors:
@@ -90,7 +91,7 @@ async def _context(actors: list, check_text: str) -> str:
             extra.append("союзники: " + ", ".join(_name(a) for a in sorted(al)))
         lines.append(f"{_name(iso)}: напряжённость {t.get(iso, 0):.0f}/100" + ("; управляется игроком" if iso in occ else "")
                      + ("; " + "; ".join(extra) if extra else ""))
-        rows = await db.arun(db.get_recent_facts, [_name(iso).lower()], 6, False)
+        rows = await db.arun(db.get_recent_facts, [_name(iso).lower()], 6, False, year)
         lines += [f"  - {shorten(r['text'], 220)}" for r in rows]
     for x, y in world.wars():
         if x in actors or y in actors:
@@ -98,8 +99,8 @@ async def _context(actors: list, check_text: str) -> str:
     seen, rows = set(), []
     for w in ("союз", "вражд", "отношен", "конфликт", "торгов", "санкц", "война", "мир", "проиграл", "победил", "капитуляц", "аннекс",
               "вассал", "распад", "независим", "кризис", "революц", "переворот", "режим", "рейх"):
-        for r in await db.arun(db.search_facts, w, 25):
-            if r["id"] not in seen and any(i in find_countries(r["text"]) or i in find_countries(r["tag"]) for i in actors):
+        for r in await db.arun(db.search_facts, w, 25, year):
+            if r["id"] not in seen and any(i in find_countries(r["text"], year=year) or i in find_countries(r["tag"], year=year) for i in actors):
                 seen.add(r["id"])
                 rows.append(r)
     for r in sorted(rows, key=lambda x: -x["id"])[:10]:
@@ -120,8 +121,9 @@ def _clamp(v: float) -> float:
 async def decide(bot, e, rp: dict, force: bool = False) -> dict:
     """Решает судьбу события в этом мире и, если оно случается, публикует новость. Возвращает запись для журнала."""
     eid, date, emoji, title, actors, brief, check, tens, mkt = e
-    ctx = await _context(actors, check)
+    ctx = await _context(actors, check, rp.get("year"))
     user = (f"РП-дата: {rp.get('full') or rp.get('year')}. Событие каталога: «{title}» ({date}).\n"
+            f"{era_note(rp.get('year'))}\n"
             f"Что было в реальной истории: {brief}\nПредпосылки: {check}\n"
             f"<<<СОСТОЯНИЕ МИРА>>>\n{ctx}\n<<<КОНЕЦ>>>")
     d = None

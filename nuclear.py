@@ -484,6 +484,9 @@ async def build_reactor(iso: str, key: str, cooling: str = None):
                   f"Стоимость: {statebudget.usd(cost)} · ⏳ ~{hours:.0f} ч реального времени.\n"
                   f"Оценка риска аварии при вводе: ~{risk * 100:.0f}%." + warn)
 
+
+async def test(iso: str, site: str, bot=None):
+    """Провести испытание ядерного заряда на выбранном полигоне."""
     st = await db.arun(refresh, iso)
     if (st.get("project") or {}).get("status") != "done":
         return False, "Испытание возможно только после завершения проекта."
@@ -693,6 +696,8 @@ def _warhead_for_target(st: dict, actor: str, target: str):
     _mt, rec, legacy = max(candidates, key=lambda x: x[0])
     return rec, legacy, dist
 
+
+def _missile_label(key: str) -> str:
     for _label, _cost, kind, k, _sub in ITEMS.values():
         if kind == "missile" and k == key:
             return _label

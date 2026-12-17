@@ -159,14 +159,14 @@ ALIASES = {
     "митинг": "protest", "протест": "protest", "забастов": "strike", "пропаганд": "propaganda",
     "смерть": "death", "утрата": "death", "инцидент": "incident", "казус": "incident", "шок": "shock",
     "дипломат": "diplomacy", "переговор": "diplomacy", "саммит": "diplomacy", "альянс": "alliance", "блок": "alliance",
-    "открыти": "discovery", "месторожден": "discovery", "выбор": "election", "референдум": "election",
+    "открыти": "discovery", "выбор": "election",
     "коррупц": "corruption", "взятк": "corruption", "торгов": "trade_war", "тариф": "trade_war", "эмбарго": "trade_war", "блокад": "blockade", "санкци": "trade_war",
     "стихи": "disaster", "катастроф": "disaster", "землетряс": "disaster", "наводнен": "disaster", "ураган": "disaster",
     "эпидеми": "pandemic", "пандеми": "pandemic", "болезн": "pandemic", "переворот": "coup", "путч": "coup", "мятеж": "mutiny",
     "чвк": "mutiny", "вагнер": "mutiny", "поход на": "mutiny", "марш на": "mutiny", "с фронта": "mutiny",
     "спорт": "sport", "чемпионат": "sport", "олимпиад": "sport", "матч": "sport", "культур": "culture", "фестиваль": "culture",
     "премьер": "culture", "выставк": "culture", "технолог": "tech", "изобретен": "tech", "космос": "space", "спутник": "space",
-    "ракет": "space", "энергет": "energy", "нефтепровод": "energy", "газопровод": "energy", "беженц": "refugees", "миграц": "refugees",
+    "ракет": "space", "энергет": "energy", "беженц": "refugees", "миграц": "refugees",
     "урожай": "harvest", "засух": "harvest", "голод": "harvest", "учени": "drills", "парад": "drills", "манёвр": "drills",
     "рост ввп": "boom", "подъём": "boom", "подъем": "boom", "инвестици": "boom", "рецесси": "recession", "кризис": "recession",
     "безработиц": "recession", "инфляци": "recession", "посольств": "embassy", "посол": "embassy", "дипскандал": "embassy",
@@ -230,6 +230,14 @@ async def event_countries() -> list:
     import worldbank as _wb
     pool = base + [c for c in EXTRA_COUNTRIES if c in ISO_RU and c not in base]
     pool += [c for c in _wb.custom_countries().values() if c not in pool]        # придуманные и вновь возникшие страны живут в мире наравне
+    try:
+        year_rp = get_rp_datetime().get("year")
+    except Exception:
+        year_rp = None
+    if year_rp:
+        from histcountries import country_exists
+        played = set(base)
+        pool = [c for c in pool if c in played or country_exists(c, year_rp)]
     import players
     import persons
     org = players.org_codes() | persons.codes()
@@ -386,8 +394,13 @@ async def march_tick(bot):
             log.exception("Не удалось опубликовать подход мятежных частей")
 
 
-async def build_context(iso: str, big: bool = False) -> str:
+async def build_context(iso: str, big: bool = False, year=None) -> str:
     """Контекст мира для нейросети: войны, факты о стране, недавние мировые события."""
+    if year is None:
+        try:
+            year = get_rp_datetime().get("year")
+        except Exception:
+            year = None
     lines = []
     wars = world.wars()
     if wars:
@@ -400,9 +413,9 @@ async def build_context(iso: str, big: bool = False) -> str:
                      "возможны задержки выплат, недовольство, коррупционные расследования.")
     names = normal_tag_names(await db.arun(db.get_all_tags))
     matched = match_tags(names, _name(iso).lower())
-    facts = await db.arun(db.get_recent_facts, matched, 20 if big else 8, False) if matched else []
+    facts = await db.arun(db.get_recent_facts, matched, 20 if big else 8, False, year) if matched else []
     lines += [f"- {t}" for t in fit_texts([f["text"] for f in facts], 2600 if big else 1400, 240)]
-    wf = await db.arun(db.get_world_facts, 5)
+    wf = await db.arun(db.get_world_facts, 5, year)
     if wf:
         lines.append("Недавние мировые события:")
         lines += [f"- {t}" for t in fit_texts([f["text"] for f in wf], 700, 160)]
@@ -496,7 +509,7 @@ async def generate_text(ev: dict, kind: str, isos: list, sev: int, rp_year, extr
             ev["brief"] = "диверсия на линиях связи (телеграф, телефон, радио) или саботаж на крупном предприятии"
         if kind == "market" and rp_year < 2009:
             ev["brief"] = "резкое движение на бирже (курс валюты, золото, акции), причины и реакция рынка"
-    ctx = await build_context(isos[0], big=True)
+    ctx = await build_context(isos[0], big=True, year=rp_year)
     a = await assess_country(isos[0])
     recent = [r["text"].split("\n")[0] for r in await db.arun(db.get_world_events, 8, 0, None)]
     who = isos[0] if len(isos) == 1 else f"{isos[0]} → {isos[1]}"
@@ -906,6 +919,21 @@ async def tick(bot):
         await histwars.tick(bot)                            # исторические войны по году РП
     except Exception:
         log.exception("Тик исторических войн не удался")
+    try:
+        import histallies
+        await db.arun(histallies.tick)                      # исторические союзы и блоки по году РП
+    except Exception:
+        log.exception("Тик исторических союзов не удался")
+    try:
+        import guarantees
+        await guarantees.tick(bot)                          # страны просят гарантии у демократической Британии
+    except Exception:
+        log.exception("Тик гарантий безопасности не удался")
+    try:
+        import society
+        await society.ideology_tick(bot)                    # волнения и восстания после смены идеологии
+    except Exception:
+        log.exception("Тик идеологической нестабильности не удался")
     try:
         import un
         await un.tick(bot)                                  # закрытие голосований ООН

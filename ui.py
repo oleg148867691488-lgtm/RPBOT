@@ -264,19 +264,70 @@ async def occupied_screen(bot, page: int = 0):
     return "\n".join(lines), kb(*rows)
 
 
-async def new_countries_screen(bot, page: int = 0):
-    """Меню новых/сгенерированных стран (не организации и не персонажи)."""
-    import json
+def _new_country_items() -> dict:
+    """{код: название} новых/добавленных стран (без организаций и персонажей)."""
     import persons
     import players
     import worldbank as wb
-    by_code = _occupied_by_code()
-    custom = wb.custom_countries()
     seen = {}
-    for key, code in custom.items():
+    for key, code in wb.custom_countries().items():
         if not code or code in seen or players.is_org(code) or persons.is_person(code):
             continue
         seen[code] = ISO_RU.get(code) or (str(key)[:1].upper() + str(key)[1:])
+    return seen
+
+
+async def add_custom_country(name: str):
+    """Добавить новую страну (кнопка/команда). Возвращает (успех, сообщение)."""
+    import json
+    import worldbank as wb
+    name = " ".join(str(name or "").split()).strip()
+    if len(name) < 3:
+        return False, "❌ Название слишком короткое — нужно минимум 3 символа."
+    if len(name) > 60:
+        return False, "❌ Слишком длинное название (до 60 символов)."
+    if find_countries(name):
+        return False, "ℹ️ Такая страна уже есть в списке."
+    wb.register_country(name)
+    await db.arun(db.set_setting, "custom_countries", json.dumps(wb.custom_countries()))
+    return True, f"✅ Страна <b>{esc(name)}</b> добавлена. Бот будет учитывать её везде."
+
+
+async def remove_custom_country(code: str):
+    """Убрать новую страну. Возвращает (успех, сообщение)."""
+    import json
+    import worldbank as wb
+    code = str(code or "").upper()
+    name = wb.unregister_country(code)
+    if not name:
+        return False, "ℹ️ Такая новая страна не найдена."
+    await db.arun(db.set_setting, "custom_countries", json.dumps(wb.custom_countries()))
+    try:
+        pairs = json.loads(db.get_setting("geo_custom") or "[]")
+        if isinstance(pairs, list):
+            kept = [p for p in pairs if not (isinstance(p, (list, tuple)) and p and str(p[0]) == code)]
+            if len(kept) != len(pairs):
+                await db.arun(db.set_setting, "geo_custom", json.dumps(kept))
+    except (ValueError, TypeError):
+        pass
+    try:
+        import geo
+        geo.unregister(code)
+    except Exception:
+        pass
+    try:
+        import economy
+        economy.invalidate()
+    except Exception:
+        pass
+    return True, f"🗑 Страна <b>{esc(name)}</b> убрана из новых стран."
+
+
+async def new_countries_screen(bot, page: int = 0):
+    """Меню новых/сгенерированных стран (не организации и не персонажи)."""
+    import json
+    by_code = _occupied_by_code()
+    seen = _new_country_items()
     parents = {}
     try:
         for pair in json.loads(db.get_setting("geo_custom") or "[]"):
@@ -308,8 +359,36 @@ async def new_countries_screen(bot, page: int = 0):
     if page < pages - 1:
         nav.append(B("▶️", callback_data=f"ui:newc:{page + 1}"))
     rows = [nav] if nav else []
+    rows.append([B("➕ Добавить страну", callback_data="ui:newca"),
+                 B("🗑 Убрать страну", callback_data="ui:newcr:0")])
     rows.append([B("🗺 Занятые страны", callback_data="ui:busy:0"), B("🌍 Страны", callback_data="ui:cs:0")])
     rows.append(HOME)
+    return "\n".join(lines), kb(*rows)
+
+
+async def new_countries_remove_screen(bot, page: int = 0):
+    """Список новых стран с кнопками удаления."""
+    seen = _new_country_items()
+    items = sorted(seen.items(), key=lambda kv: kv[1].lower())
+    per = 8
+    pages = max(1, (len(items) + per - 1) // per)
+    page = min(max(int(page or 0), 0), pages - 1)
+    lines = [hdr("🗑", "Убрать новую страну", f"новых стран: {len(items)} · стр. {page + 1}/{pages}"), ""]
+    if not items:
+        lines.append("Новых или добавленных стран нет — удалять нечего.")
+    rows = []
+    for i, (code, name) in enumerate(items[page * per:(page + 1) * per], page * per):
+        lines.append(f"• <b>{esc(name)}</b>")
+        rows.append([B(f"🗑 Убрать: {name}"[:60], callback_data=f"ui:newcrm:{i}:{page}")])
+    nav = []
+    if page > 0:
+        nav.append(B("◀️", callback_data=f"ui:newcr:{page - 1}"))
+    nav.append(B(f"{page + 1}/{pages}", callback_data=f"ui:newcr:{page}"))
+    if page < pages - 1:
+        nav.append(B("▶️", callback_data=f"ui:newcr:{page + 1}"))
+    if nav and items:
+        rows.append(nav)
+    rows.append([B("⬅️ К новым странам", callback_data="ui:newc:0"), HOME[0]])
     return "\n".join(lines), kb(*rows)
 
 
@@ -532,6 +611,8 @@ async def ui_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = q.from_user
     if kind != "unp":
         context.user_data.pop("pending_un_resolution", None)
+    if kind != "newca":
+        context.user_data.pop("pending_new_country", None)
     themes.use_for(user.id)
     staff = is_staff(user.id)
 
@@ -549,7 +630,8 @@ async def ui_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
     await q.answer(toast)
 
-    staff_only = {"ad", "st", "wh", "sf", "sw", "ads", "ex", "im", "ch", "ft", "df", "dy", "ev", "evm", "evr", "evk", "evb", "evi", "ol", "rb", "rby", "rbn", "fb", "fby", "fbn", "rqa", "rqd", "rqn"}
+    staff_only = {"ad", "st", "wh", "sf", "sw", "ads", "ex", "im", "ch", "ft", "df", "dy", "ev", "evm", "evr", "evk", "evb", "evi", "ol", "rb", "rby", "rbn", "fb", "fby", "fbn", "rqa", "rqd", "rqn",
+                  "newca", "newcr", "newcrm", "newcrmy"}
     if (kind in staff_only and not staff) or (kind in ("dz", "cy") and not auth.can_reset_world(user.id)):
         await edit_html(q, "❌ Доступ закрыт.", kb(HOME))
         return
@@ -635,6 +717,43 @@ async def ui_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif kind == "newc":
         text, markup = await new_countries_screen(context.bot, int(p[2]) if len(p) > 2 and p[2].isdigit() else 0)
         await edit_html(q, text, markup)
+
+    elif kind == "newca":
+        chat_id = q.message.chat.id if getattr(q, "message", None) else user.id
+        context.user_data["pending_new_country"] = (chat_id, time.time())
+        await edit_html(q, "➕ <b>Добавить новую страну</b>\n\nНапиши название страны одним сообщением "
+                           "(от 3 до 60 символов, 10 минут).\n<i>Бот запомнит её для событий, войн, операций, "
+                           "сравнений и карточек.</i>", kb([B("⬅️ К новым странам", callback_data="ui:newc:0")]))
+
+    elif kind == "newcr":
+        text, markup = await new_countries_remove_screen(context.bot, int(p[2]) if len(p) > 2 and p[2].isdigit() else 0)
+        await edit_html(q, text, markup)
+
+    elif kind == "newcrm":
+        idx = int(p[2]) if len(p) > 2 and str(p[2]).isdigit() else -1
+        page = int(p[3]) if len(p) > 3 and str(p[3]).isdigit() else 0
+        items = sorted(_new_country_items().items(), key=lambda kv: kv[1].lower())
+        if not (0 <= idx < len(items)):
+            text, markup = await new_countries_remove_screen(context.bot, page)
+            await edit_html(q, text, markup)
+        else:
+            code, name = items[idx]
+            text = (f"🗑 <b>Убрать «{esc(name)}» из новых стран?</b>\n\n"
+                    "Страна исчезнет из списков, поиска и подсказок; уже сохранённые факты и упоминания останутся в базе.")
+            markup = kb([B("✅ Да, убрать", callback_data=f"ui:newcrmy:{idx}:{page}"),
+                         B("❌ Отмена", callback_data=f"ui:newcr:{page}")])
+            await edit_html(q, text, markup)
+
+    elif kind == "newcrmy":
+        idx = int(p[2]) if len(p) > 2 and str(p[2]).isdigit() else -1
+        page = int(p[3]) if len(p) > 3 and str(p[3]).isdigit() else 0
+        items = sorted(_new_country_items().items(), key=lambda kv: kv[1].lower())
+        if 0 <= idx < len(items):
+            ok, note = await remove_custom_country(items[idx][0])
+        else:
+            ok, note = False, "ℹ️ Такая новая страна не найдена."
+        text, markup = await new_countries_remove_screen(context.bot, page)
+        await edit_html(q, note + "\n\n" + text, markup)
 
     elif kind == "ct":
         text, markup = await tag_screen(p[2], staff)

@@ -24,7 +24,7 @@ from auth import is_developer, is_owner, is_staff
 from commands import staff_only
 from events import ALIASES, create_event
 from handlers import world_target
-from textutils import Cooldown, esc
+from textutils import Cooldown, esc, shorten
 from tg import safe_reply, thread_id_of
 from worldbank import ISO_RU, find_countries
 
@@ -575,7 +575,7 @@ async def rollback_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 @staff_only
 async def strict_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """/strict add|del @ник|ID (или ответом) — особые личности с усиленным фильтром НРП; /strict list — список."""
-    from auth import is_owner, set_strict, strict_ids
+    from auth import set_strict, strict_ids
     msg = update.effective_message
     args = context.args or []
     sub = args[0].lower() if args else "list"
@@ -607,7 +607,7 @@ async def strict_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def otvet_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """/otvet Страна — что ответила свободная страна на ультиматум (решает ИИ-ГМ, ответ запоминается)."""
+    """/otvet Страна или актор (компания, лаборатория, учёные...) — ответ на обращение (решает ИИ-ГМ, ответ запоминается)."""
     from ultimatum import answer_ultimatum
     await answer_ultimatum(update, context, update.effective_message.text or "")
 

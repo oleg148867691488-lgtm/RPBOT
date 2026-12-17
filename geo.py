@@ -46,7 +46,7 @@ _BORDERS = {
     "BOL": "BRA CHL PRY PER", "BRA": "COL PRY PER URY VEN", "BTN": "CHN IND", "CAN": "USA", "CHE": "FRA DEU ITA",
     "CHL": "PER", "CHN": "BTN IND KAZ KGZ LAO MNG MMR NPL PAK PRK RUS TJK VNM TIB", "COL": "ECU PER VEN",
     "CZE": "DEU POL SVK", "DEU": "CZE DNK FRA LUX NLD POL", "DZA": "LBY MAR TUN", "ECU": "PER", "EGY": "ISR LBY SDN",
-    "ESP": "FRA PRT", "EST": "LVA RUS", "ETH": "KEN SDN", "FIN": "NOR RUS SWE", "FRA": "ITA LUX", "GBR": "IRL",
+    "ESP": "FRA PRT", "EST": "LVA RUS", "ETH": "KEN SDN DJI SOM", "FIN": "NOR RUS SWE", "FRA": "ITA LUX", "GBR": "IRL",
     "GEO": "RUS TUR", "GRC": "MKD TUR", "HRV": "HUN SRB SVN MNE", "HUN": "ROU SRB SVK SVN UKR", "IDN": "MYS",
     "IND": "MMR NPL PAK TIB", "IRN": "IRQ PAK TKM TUR", "IRQ": "JOR KWT SAU SYR TUR", "ISR": "JOR LBN SYR",
     "ITA": "SVN VAT SMR", "JOR": "SAU SYR", "KAZ": "KGZ RUS TKM UZB", "KEN": "TZA", "KGZ": "TJK UZB", "KHM": "LAO THA VNM",
@@ -63,7 +63,7 @@ _BORDERS = {
     "ZMB": "ZWE MOZ MWI AGO TZA NAM BWA", "ZWE": "MOZ BWA ZAF", "MOZ": "MWI TZA ZAF SWZ", "NAM": "AGO ZMB BWA ZAF", "BWA": "ZAF",
     "UGA": "KEN TZA RWA SSD", "SSD": "SDN ETH KEN CAF", "SOM": "ETH KEN DJI", "ERI": "ETH SDN DJI", "PSE": "ISR EGY JOR",
     "AND": "FRA ESP", "MCO": "FRA", "LIE": "CHE AUT", "GAB": "COG GNQ CMR", "GHA": "CIV BFA TGO", "TGO": "BEN BFA GHA", "NGA": "BEN",
-    "ETH": "DJI SOM", "RWA": "BDI TZA UGA",
+    "RWA": "BDI TZA UGA",
 }
 NB = {}
 for _a, _lst in _BORDERS.items():
@@ -151,6 +151,21 @@ def register(iso: str, parent: str):
     if [iso, parent] not in data:
         data.append([iso, parent])
         db.set_setting("geo_custom", json.dumps(data))
+
+
+def unregister(iso: str):
+    """Убрать новое государство из таблиц региона и соседей (без записи в БД)."""
+    iso = str(iso or "").upper()
+    if not iso:
+        return
+    for other, neighbors in list(NB.items()):
+        if other == iso:
+            for nb in list(neighbors):
+                NB.get(nb, set()).discard(iso)
+        else:
+            neighbors.discard(iso)
+    NB.pop(iso, None)
+    REGION.pop(iso, None)
 
 
 def load_dynamic(raw):

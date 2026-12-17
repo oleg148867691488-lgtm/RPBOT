@@ -326,16 +326,25 @@ def count_facts_by_tag(tag: str) -> int:
     return rows[0]["c"] if rows else 0
 
 
-def get_recent_facts(tags: list, limit: int = 12, verdicts: bool = False) -> list:
-    """Самые НОВЫЕ факты (или вердикты) по списку тегов — одним запросом."""
+def get_recent_facts(tags: list, limit: int = 12, verdicts: bool = False, year=None) -> list:
+    """Самые НОВЫЕ факты (или вердикты) по списку тегов — одним запросом.
+    Если задан year — не берём факты с явным годом позже этого (будущее не просачивается в вердикт)."""
     tags = [t.lower().strip() for t in tags if t][:60]
     if not tags:
         return []
     ph = ",".join("?" * len(tags))
-    return execute(
-        f"SELECT * FROM facts WHERE tag IN ({ph}) AND is_verdict = ? ORDER BY id DESC LIMIT ?",
-        (*tags, 1 if verdicts else 0, limit),
-    )
+    sql = f"SELECT * FROM facts WHERE tag IN ({ph}) AND is_verdict = ?"
+    params = [*tags, 1 if verdicts else 0]
+    try:
+        y = int(year or 0)
+    except (TypeError, ValueError):
+        y = 0
+    if y:
+        sql += " AND (year IS NULL OR year <= ?)"
+        params.append(y)
+    sql += " ORDER BY id DESC LIMIT ?"
+    params.append(limit)
+    return execute(sql, tuple(params))
 
 
 def get_timeline(tag: str, offset: int = 0, limit: int = 12) -> list:
@@ -347,10 +356,19 @@ def get_timeline(tag: str, offset: int = 0, limit: int = 12) -> list:
     )
 
 
-def get_world_facts(limit: int = 10) -> list:
-    return execute(
-        "SELECT * FROM facts WHERE substr(tag, 1, 6) = 'world_' ORDER BY id DESC LIMIT ?", (limit,)
-    )
+def get_world_facts(limit: int = 10, year=None) -> list:
+    sql = "SELECT * FROM facts WHERE substr(tag, 1, 6) = 'world_'"
+    params = []
+    try:
+        y = int(year or 0)
+    except (TypeError, ValueError):
+        y = 0
+    if y:
+        sql += " AND (year IS NULL OR year <= ?)"
+        params.append(y)
+    sql += " ORDER BY id DESC LIMIT ?"
+    params.append(limit)
+    return execute(sql, tuple(params))
 
 
 def get_all_tags() -> list:
@@ -367,12 +385,20 @@ def get_all_tags() -> list:
     return data
 
 
-def search_facts(query: str, limit: int = 30) -> list:
+def search_facts(query: str, limit: int = 30, year=None) -> list:
     q = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return execute(
-        "SELECT * FROM facts WHERE text LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT ?",
-        (f"%{q}%", limit),
-    )
+    sql = "SELECT * FROM facts WHERE text LIKE ? ESCAPE '\\'"
+    params = [f"%{q}%"]
+    try:
+        y = int(year or 0)
+    except (TypeError, ValueError):
+        y = 0
+    if y:
+        sql += " AND (year IS NULL OR year <= ?)"
+        params.append(y)
+    sql += " ORDER BY id DESC LIMIT ?"
+    params.append(limit)
+    return execute(sql, tuple(params))
 
 
 def get_fact(fact_id: int):

@@ -12,7 +12,7 @@ import time
 
 import database as db
 import world
-from textutils import shorten
+from textutils import esc, shorten
 
 log = logging.getLogger(__name__)
 
@@ -111,12 +111,16 @@ def _raw_profile_fields(iso: str) -> dict:
 
 
 def profile_fields(iso: str) -> dict:
-    """Поля анкеты страны (для идеологии и долей ВВП); идеология по умолчанию — историческая."""
+    """Поля анкеты страны (идеология, военнообязанность, доли ВВП); пустые — исторические по умолчанию."""
     f = _raw_profile_fields(iso)
-    if not str(f.get("ideology") or "").strip():
-        d = historical_defaults(iso)
-        if d.get("ideology"):
-            f["ideology"] = d["ideology"]
+    d = historical_defaults(iso)
+    if not str(f.get("ideology") or "").strip() and d.get("ideology"):
+        f["ideology"] = d["ideology"]
+    if not str(f.get("conscription") or "").strip():
+        pol = (d.get("policies") or {}).get("conscription")
+        item = _policy_level("conscription", pol)
+        if item and item[1]:
+            f["conscription"] = item[1]
     return f
 
 
@@ -201,9 +205,118 @@ def adjust_spending(iso: str, key: str, delta: float):
     return set_spending(iso, key, spending_pct(iso, key) + float(delta or 0))
 
 
+_DEM_IDEOLOGIES = {"Либеральная демократия", "Социал-демократия", "Консерватизм",
+                   "Конституционная монархия", "Либертарианство", "Экологизм"}
+_LEFT_IDEOLOGIES = {"Коммунизм", "Сталинизм", "Социализм"}
+_RIGHT_IDEOLOGIES = {"Нацизм", "Фашизм", "Национализм", "Авторитаризм",
+                     "Военная диктатура", "Милитаризм", "Монархизм", "Абсолютная монархия", "Теократия"}
+
+
+def _ideo_family(name: str) -> str:
+    n = str(name or "").strip()
+    if n in _DEM_IDEOLOGIES:
+        return "dem"
+    if n in _LEFT_IDEOLOGIES:
+        return "left"
+    if n in _RIGHT_IDEOLOGIES:
+        return "right"
+    return "other"
+
+
+def _ideo_severity(old: str, new: str) -> float:
+    old, new = str(old or "").strip(), str(new or "").strip()
+    if not old or not new or old == new:
+        return 0.0
+    fo, fn = _ideo_family(old), _ideo_family(new)
+    if fo == fn:
+        return 0.45
+    if (fo == "dem" and fn in ("left", "right")) or (fn == "dem" and fo in ("left", "right")):
+        return 1.0
+    if {fo, fn} == {"left", "right"}:
+        return 0.95
+    return 0.7
+
+
 def set_ideology(iso: str, name: str):
     name = re.sub(r"\s+", " ", str(name or "")).strip()[:80]
-    return set_profile_field(iso, "ideology", name) if name else None
+    if not name:
+        return None
+    old = str(profile_fields(iso).get("ideology") or "").strip()
+    saved = set_profile_field(iso, "ideology", name)
+    if saved is None:
+        return None
+    if not old or old == name:
+        return saved
+    sev = _ideo_severity(old, name)
+    if sev <= 0:
+        return saved
+    data = load()
+    st = data.get(iso, {}) or {}
+    policies = _base_policies(iso, st)
+    prev = st.get("ideology_change") if isinstance(st.get("ideology_change"), dict) else {}
+    returning = bool(prev and prev.get("from") == name)
+    if returning:
+        sev_eff = min(sev, 0.5)
+        unrest = min(25.0, max(0.0, float(prev.get("unrest") or 0) - 25.0))
+    else:
+        sev_eff = sev
+        unrest = min(100.0, float(prev.get("unrest") or 0) + 25.0 + 35.0 * sev)
+    stab_hit = -int(round(12 + 16 * sev_eff))
+    tens_hit = int(round(8 + 12 * sev_eff))
+    sec_hit = -int(round(3 + 5 * sev_eff))
+    laws = [x for x in (st.get("laws") or []) if not str(x).startswith("Смена идеологии:")]
+    laws.append(f"Смена идеологии: {old} → {name}")
+    if not returning and "волнения после смены идеологии" not in laws:
+        laws.append("волнения после смены идеологии")
+    st.update({
+        "laws": laws[-8:], "policies": policies,
+        "ideology_change": {"from": old, "to": name, "year": _current_year(),
+                            "ts": time.time(), "last_ts": time.time(),
+                            "severity": round(sev_eff, 2), "unrest": round(unrest, 1),
+                            "uprisings": int(prev.get("uprisings") or 0)},
+        "updated": time.time(),
+    })
+    data[iso] = st
+    db.set_setting("society", json.dumps(data, ensure_ascii=False))
+    _run_manual_effect(iso, {"stability": stab_hit, "tension": tens_hit, "sec": sec_hit})
+    try:
+        from worldbank import ISO_RU
+        nm = ISO_RU.get(iso, iso)
+        text = (f"В {nm} объявлена смена идеологии: «{old}» → «{name}». "
+                "Общество расколото: начались волнения; если не стабилизировать обстановку, возможно восстание.")
+        y = _current_year()
+        db.add_world_event("society", iso, 4, text, y, None)
+        db.add_fact(f"world_{nm.lower()}", text, 0, "rp_society", y)
+    except Exception:
+        log.debug("Не удалось записать новость о смене идеологии", exc_info=True)
+    return saved
+
+
+def ideology_change_info(iso: str, state: dict = None) -> dict:
+    """Текущее состояние нестабильности после смены идеологии (или None)."""
+    st = (state or load()).get(iso, {}) or {}
+    rec = st.get("ideology_change")
+    return dict(rec) if isinstance(rec, dict) else None
+
+
+def ease_unrest(iso: str, amount: float = 15, reason: str = ""):
+    """Снизить волнения после смены идеологии (действия /action, порядок, пропаганда)."""
+    data = load()
+    st = data.get(iso, {}) or {}
+    rec = st.get("ideology_change")
+    if not isinstance(rec, dict):
+        return None
+    before = float(rec.get("unrest") or 0)
+    after = max(0.0, round(before - max(0.0, float(amount or 0)), 1))
+    if abs(after - before) < 0.05:
+        return None
+    rec["unrest"] = after
+    rec["last_ts"] = time.time()
+    st["ideology_change"] = rec
+    st["updated"] = time.time()
+    data[iso] = st
+    db.set_setting("society", json.dumps(data, ensure_ascii=False))
+    return {"before": before, "after": after}
 
 
 def ideology_options(iso: str):
@@ -234,10 +347,13 @@ def get(iso: str, state: dict = None) -> dict:
         law = str(law or "").strip()
         if law and law not in laws:
             laws.append(law)
+    rec = st.get("ideology_change") if isinstance(st.get("ideology_change"), dict) else {}
     return {"mobilization": float(st.get("mobilization") or 0),
             "migration": float(st.get("migration") or 0),
             "laws": laws[-8:],
             "policies": policies,
+            "unrest": round(float(rec.get("unrest") or 0), 1),
+            "ideology_change": dict(rec) if rec else None,
             "updated": st.get("updated") or 0}
 
 
@@ -335,6 +451,11 @@ def set_policy(iso: str, key: str, code: str) -> dict:
     data[iso] = st
     db.set_setting("society", json.dumps(data, ensure_ascii=False))
     _run_manual_effect(iso, {k: v for k, v in delta.items() if k == "stability" or k == "tension" or k == "sec"})
+    if (key == "order" and code == "martial") or (key == "press" and code in ("state", "censored")):
+        try:
+            ease_unrest(iso, 8)
+        except Exception:
+            log.debug("Не удалось снизить волнения политикой", exc_info=True)
     return get(iso, data)
 
 
@@ -411,6 +532,8 @@ def text_for(iso: str, state: dict = None) -> str:
     if s.get("policies"):
         parts.append("политики: " + ", ".join(f"{POLICY_TITLES[k]} — {_policy_level(k, v)[1]}"
                                               for k, v in s["policies"].items() if _policy_level(k, v)))
+    if s.get("unrest", 0) > 0:
+        parts.append(f"волнения {s['unrest']:.0f}/100 после смены идеологии")
     if s["laws"]:
         parts.append("законы: " + "; ".join(s["laws"][-3:]))
     return ", ".join(parts)
@@ -424,4 +547,113 @@ async def auto_observe(tags, text: str):
     iso = next((i for tag in tags for i in find_countries(tag)), None) or next(iter(find_countries(text)), None)
     if iso:
         await db.arun(observe, iso, text)
+
+
+def _ideology_tick_sync() -> list:
+    """Рост/спад волнений после смены идеологии и восстания. Вызывать через db.arun."""
+    data = load()
+    now = time.time()
+    out, changed = [], False
+    for iso, st in list(data.items()):
+        if not isinstance(st, dict):
+            continue
+        rec = st.get("ideology_change")
+        if not isinstance(rec, dict):
+            continue
+        last = float(rec.get("last_ts") or rec.get("ts") or now)
+        hours = max(0.0, min(4.0, (now - last) / 3600.0))
+        rec["last_ts"] = now
+        try:
+            stab = int(db.get_state(iso).get("stability", 60) or 60)
+        except Exception:
+            stab = 60
+        sev = max(0.2, min(1.5, float(rec.get("severity") or 0.6)))
+        pol = st.get("policies") if isinstance(st.get("policies"), dict) else {}
+        if stab < 35:
+            rate = 14.0 * sev
+        elif stab < 50:
+            rate = 9.0 * sev
+        elif stab < 60:
+            rate = 4.0 * sev
+        else:
+            rate = -4.0
+        if pol.get("order") == "martial":
+            rate *= 0.45
+        if pol.get("press") in ("state", "censored"):
+            rate *= 0.75
+        unrest = max(0.0, min(100.0, float(rec.get("unrest") or 0) + rate * hours))
+        rec["unrest"] = round(unrest, 1)
+        changed = True
+        if unrest >= 100.0:
+            n = int(rec.get("uprisings") or 0) + 1
+            rec["uprisings"] = n
+            rec["last_revolt"] = now
+            rec["unrest"] = 40.0
+            try:
+                db.bump_state(iso, -25 if n == 1 else -35, 15, -8)
+            except Exception:
+                log.debug("Не удалось применить последствия восстания", exc_info=True)
+            reverted = False
+            if n >= 2 and rec.get("from") and rec.get("from") != rec.get("to"):
+                try:
+                    set_profile_field(iso, "ideology", rec["from"])
+                    rec["reverted_to"] = rec["from"]
+                    rec["unrest"] = 20.0
+                    reverted = True
+                except Exception:
+                    log.exception("Не удалось вернуть прежнюю идеологию после восстания")
+            laws = list(st.get("laws") or [])
+            if "восстание против смены идеологии" not in laws:
+                laws.append("восстание против смены идеологии")
+            st["laws"] = laws[-8:]
+            out.append({"iso": iso, "from": str(rec.get("from") or ""),
+                        "to": str(rec.get("to") or ""), "n": n, "reverted": reverted,
+                        "unrest": round(float(rec.get("unrest") or 0), 1)})
+        if rec["unrest"] <= 0.0 and now - float(rec.get("ts") or now) > 12 * 3600:
+            st.pop("ideology_change", None)
+        data[iso] = st
+    if changed:
+        db.set_setting("society", json.dumps(data, ensure_ascii=False))
+        try:
+            import economy
+            economy.invalidate()
+        except Exception:
+            pass
+    return out
+
+
+async def _publish_revolt(bot, ev: dict):
+    try:
+        from worldbank import ISO_RU
+        from rptime import get_rp_datetime
+        nm = ISO_RU.get(ev.get("iso"), ev.get("iso"))
+        if ev.get("reverted"):
+            text = (f"В {nm} вспыхнуло восстание против смены идеологии. Режим не удержался: "
+                    f"страна вернулась к прежней идеологии «{ev.get('from') or '—'}».")
+        else:
+            text = (f"В {nm} вспыхнуло массовое восстание против навязанной идеологии "
+                    f"«{ev.get('to') or '—'}»: власть теряет контроль над улицами, возможны новые волнения.")
+        rp = get_rp_datetime()
+        try:
+            await db.arun(db.add_world_event, "revolt", ev.get("iso"), 5, text, rp.get("year"), None)
+            await db.arun(db.add_fact, f"world_{str(nm).lower()}", text, 0, "rp_society", rp.get("year"))
+        except Exception:
+            log.debug("Не удалось сохранить событие восстания", exc_info=True)
+        try:
+            import events
+            await events.publish(bot, f"🔥 <b>ВОССТАНИЕ · {esc(str(nm))}</b>\n{esc(text)}", notify_kind="war")
+        except Exception:
+            log.debug("Не удалось опубликовать восстание", exc_info=True)
+    except Exception:
+        log.exception("Не удалось обработать восстание")
+
+
+async def ideology_tick(bot):
+    """Из events.tick: волнения после смены идеологии и восстания, если ничего не делать."""
+    try:
+        events = await db.arun(_ideology_tick_sync)
+        for ev in events or []:
+            await _publish_revolt(bot, ev)
+    except Exception:
+        log.exception("Тик идеологической нестабильности не удался")
 

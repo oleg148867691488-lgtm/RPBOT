@@ -520,6 +520,12 @@ async def year_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         wres = await db.arun(histwars.sync, year, True)
     except Exception:
         log.exception("Не удалось включить исторические войны для %s года", year)
+    ares = {}
+    try:
+        import histallies
+        ares = await db.arun(histallies.sync, year, True)
+    except Exception:
+        log.exception("Не удалось обновить исторические союзы для %s года", year)
     active = (wres or {}).get("active") or []
     lines = [
         f"📅 <b>Год РП установлен на {year}.</b>",
@@ -533,6 +539,13 @@ async def year_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         lines.append("<i>Открыть: /wars · ходы, карта и вердикты работают как у обычных войн.</i>")
     else:
         lines += ["", "🕊 В этом году исторических межгосударственных войн нет."]
+    pairs = (ares or {}).get("alliances") or []
+    if pairs:
+        from worldbank import ISO_RU
+        lines += ["", "🤝 <b>Исторические союзы этого года:</b>"]
+        lines += [f"• {esc(ISO_RU.get(a, a))} — {esc(ISO_RU.get(b, b))}" for a, b in pairs[:10]]
+        if len(pairs) > 10:
+            lines.append(f"<i>…и ещё {len(pairs) - 10}. Полный список: /alliances</i>")
     lines.append("\nПроверить: /year")
     await safe_reply(msg, "\n".join(lines))
 
