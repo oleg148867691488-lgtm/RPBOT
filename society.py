@@ -61,11 +61,17 @@ IDEOLOGIES = (
     ("Социал-демократия", "Социальные гарантии и смешанная экономика."),
     ("Консерватизм", "Традиции, порядок и стабильность."),
     ("Национализм", "Интересы нации и сильное государство."),
+    ("Нацизм", "Крайне правая диктатура, культ вождя и государственная идеология."),
+    ("Фашизм", "Корпоративное государство и сильная диктатура."),
     ("Коммунизм", "Общественная собственность и плановая экономика."),
+    ("Сталинизм", "Однопартийная диктатура и форсированная индустриализация."),
     ("Социализм", "Социальная справедливость и госсектор."),
     ("Монархизм", "Власть монарха и преемственность."),
+    ("Конституционная монархия", "Монарх ограничен конституцией и парламентом."),
+    ("Абсолютная монархия", "Неограниченная власть монарха."),
     ("Авторитаризм", "Сильная власть и управляемая политика."),
     ("Военная диктатура", "Власть военных и жёсткий порядок."),
+    ("Милитаризм", "Военное преобладание в политике и экономике."),
     ("Теократия", "Религиозные нормы в основе власти."),
     ("Либертарианство", "Минимальное государство и максимум свободы."),
     ("Экологизм", "Экология и устойчивое развитие."),
@@ -79,13 +85,47 @@ SPENDING = {
 SPENDING_MIN, SPENDING_MAX = 0.0, 30.0
 
 
-def profile_fields(iso: str) -> dict:
-    """Поля анкеты страны (для идеологии и долей ВВП)."""
+def _current_year() -> int:
+    try:
+        from rptime import get_rp_datetime
+        return int(get_rp_datetime().get("year") or 0)
+    except Exception:
+        return 0
+
+
+def historical_defaults(iso: str, year=None) -> dict:
+    """Исторические идеология, политики и законы страны на год РП (значения по умолчанию)."""
+    try:
+        import histpolitics
+        return histpolitics.defaults(iso, year if year is not None else _current_year())
+    except Exception:
+        return {"ideology": "", "policies": {}, "laws": []}
+
+
+def _raw_profile_fields(iso: str) -> dict:
     prof = world._load("profiles", {}).get(iso) or {}
     if isinstance(prof, dict) and prof.get("kind") == "country":
         f = prof.get("f")
         return dict(f) if isinstance(f, dict) else {}
     return {}
+
+
+def profile_fields(iso: str) -> dict:
+    """Поля анкеты страны (для идеологии и долей ВВП); идеология по умолчанию — историческая."""
+    f = _raw_profile_fields(iso)
+    if not str(f.get("ideology") or "").strip():
+        d = historical_defaults(iso)
+        if d.get("ideology"):
+            f["ideology"] = d["ideology"]
+    return f
+
+
+def _base_policies(iso: str, st: dict = None) -> dict:
+    base = dict(DEFAULT_POLICIES)
+    d = historical_defaults(iso)
+    base.update({k: v for k, v in (d.get("policies") or {}).items() if k in DEFAULT_POLICIES})
+    base.update({k: v for k, v in ((st or {}).get("policies") or {}).items() if k in DEFAULT_POLICIES})
+    return base
 
 
 def profile_editable(iso: str) -> bool:
@@ -183,11 +223,20 @@ def load() -> dict:
 
 def get(iso: str, state: dict = None) -> dict:
     st = (state or load()).get(iso, {}) or {}
-    policies = dict(DEFAULT_POLICIES)
-    policies.update({k: v for k, v in (st.get("policies") or {}).items() if k in DEFAULT_POLICIES})
+    defaults = historical_defaults(iso)
+    policies = _base_policies(iso, st)
+    stored_ideo = str(_raw_profile_fields(iso).get("ideology") or "").strip()
+    default_laws = defaults.get("laws") or []
+    if stored_ideo and stored_ideo != str(defaults.get("ideology") or ""):
+        default_laws = []                              # игрок сменил идеологию — исторические законы не навязываем
+    laws = []
+    for law in list(default_laws) + list(st.get("laws") or []):
+        law = str(law or "").strip()
+        if law and law not in laws:
+            laws.append(law)
     return {"mobilization": float(st.get("mobilization") or 0),
             "migration": float(st.get("migration") or 0),
-            "laws": list(st.get("laws") or [])[-8:],
+            "laws": laws[-8:],
             "policies": policies,
             "updated": st.get("updated") or 0}
 
@@ -246,8 +295,7 @@ def set_mobilization(iso: str, value: float) -> dict:
     old = float(st.get("mobilization") or 0)
     if abs(old - value) < 1e-6:
         return get(iso, data)
-    policies = dict(DEFAULT_POLICIES)
-    policies.update({k: v for k, v in (st.get("policies") or {}).items() if k in DEFAULT_POLICIES})
+    policies = _base_policies(iso, st)
     laws = list(st.get("laws") or [])
     law = f"мобилизация {value * 100:.0f}%"
     laws = [x for x in laws if not str(x).startswith("мобилизация ")]
@@ -269,8 +317,7 @@ def set_policy(iso: str, key: str, code: str) -> dict:
         return get(iso)
     data = load()
     st = data.get(iso, {}) or {}
-    policies = dict(DEFAULT_POLICIES)
-    policies.update({k: v for k, v in (st.get("policies") or {}).items() if k in DEFAULT_POLICIES})
+    policies = _base_policies(iso, st)
     old_code = policies.get(key) or DEFAULT_POLICIES[key]
     if old_code == code:
         return get(iso, data)

@@ -56,11 +56,18 @@ async def home_view(iso: str):
     editable = society.profile_editable(iso)
     fields = society.profile_fields(iso)
     ideology = str(fields.get("ideology") or "").strip() or "—"
+    try:
+        from rptime import get_rp_datetime
+        rp_year = get_rp_datetime().get("year")
+    except Exception:
+        rp_year = 0
     lines = [f"🏛 <b>ПОЛИТИКА И БЮДЖЕТ · {esc(_name(iso))}</b>", "",
              f"🏛 <b>Идеология:</b> {esc(ideology)}", "",
              _mob_line(iso, s), "",
              f"Текущий уровень: <b>{level[1]} {esc(level[2])}</b>",
              f"<i>{esc(level[4])}</i>", ""]
+    if rp_year:
+        lines += [f"<i>Базовые идеология, политики и законы заполнены по эпохе ({rp_year}); их можно изменить кнопками.</i>", ""]
     if not editable:
         lines += ["<i>Идеологию и расходы ВВП можно менять только у государства, а не у организации/персонажа.</i>", ""]
     lines.append("<b>Расходы (% ВВП):</b>")

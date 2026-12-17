@@ -1141,11 +1141,25 @@ async def country_screen(user):
     acts = await db.arun(db.get_player_actions, iso, 3)
     caps = world.CAPS
     prof = world._load("profiles", {}).get(iso) or {}
-    f = prof.get("f") if prof.get("kind") == "country" else {}
+    try:
+        import society as _society
+        f = _society.profile_fields(iso)
+    except Exception:
+        f = prof.get("f") if prof.get("kind") == "country" else {}
 
     def pv(key, default="—"):
         v = (f or {}).get(key)
-        return str(v).strip() if v and str(v).strip() not in ("", "-", "—", "–") else default
+        ok = v and str(v).strip() not in ("", "-", "—", "–")
+        if not ok and key == "conscription":
+            try:
+                import society as _s
+                pol = (_s.get(iso).get("policies") or {}).get("conscription")
+                item = _s._policy_level("conscription", pol)
+                if item:
+                    return str(item[1])
+            except Exception:
+                pass
+        return str(v).strip() if ok else default
 
     try:
         stab = int((await db.arun(db.get_state, iso)).get("stability", 60))

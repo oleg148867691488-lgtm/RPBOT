@@ -972,6 +972,28 @@ def war_last_pending(war_id: int):
     return rows[0] if rows else None
 
 
+def war_get_move(move_id: int):
+    rows = execute("SELECT * FROM war_moves WHERE id = ?", (move_id,))
+    return rows[0] if rows else None
+
+
+def war_moves_page(war_id: int, processed=None, limit: int = 5, offset: int = 0) -> list:
+    """Ходы войны для просмотра/отката: новые сверху. processed=None — все ходы."""
+    if processed is None:
+        return execute("SELECT * FROM war_moves WHERE war_id = ? ORDER BY rp_key DESC, id DESC LIMIT ? OFFSET ?",
+                       (war_id, limit, offset))
+    return execute("SELECT * FROM war_moves WHERE war_id = ? AND processed = ? ORDER BY rp_key DESC, id DESC LIMIT ? OFFSET ?",
+                   (war_id, int(processed), limit, offset))
+
+
+def war_moves_count(war_id: int, processed=None) -> int:
+    if processed is None:
+        rows = execute("SELECT COUNT(*) AS c FROM war_moves WHERE war_id = ?", (war_id,))
+    else:
+        rows = execute("SELECT COUNT(*) AS c FROM war_moves WHERE war_id = ? AND processed = ?", (war_id, int(processed)))
+    return int(rows[0]["c"] or 0) if rows else 0
+
+
 def war_delete_move(move_id: int):
     """Удалить только необработанный ход (processed=0). Возвращает удалённую строку или None."""
     rows = execute("SELECT * FROM war_moves WHERE id = ? AND processed = 0", (move_id,))

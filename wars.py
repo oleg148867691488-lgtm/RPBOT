@@ -42,7 +42,7 @@ log = logging.getLogger(__name__)
 _busy: set = set()
 _rollback_busy: set = set()
 WAR_HISTORY_KEY = "war_verdict_history"
-WAR_HISTORY_MAX = 6
+WAR_HISTORY_MAX = 12
 
 
 def _load_war_history() -> dict:
@@ -124,6 +124,85 @@ def _delete_last_pending_move_sync(wid: int):
     if not move:
         return None
     return db.war_delete_move(move["id"])
+
+
+def _delete_pending_move_sync(wid: int, move_id: int):
+    move = db.war_get_move(int(move_id))
+    if not move or int(move.get("war_id") or 0) != int(wid) or int(move.get("processed") or 0) != 0:
+        return None
+    return db.war_delete_move(int(move_id))
+
+
+def _restore_verdict_to_sync(wid: int, back: int = 0):
+    """Откатить вердикт на позиции `back` от конца (0 — последний), вместе со всеми более новыми."""
+    stack = [s for s in _history_entries(wid) if isinstance(s, dict)]
+    try:
+        back = max(0, int(back))
+    except (TypeError, ValueError):
+        back = 0
+    if not stack or back >= len(stack):
+        return None
+    idx = len(stack) - 1 - back
+    undo = stack[idx:]
+    target = undo[0]
+    db.war_restore(wid, target.get("front") or "", target.get("forces") or "", target.get("summary") or "",
+                   int(target.get("turn") or 0), float(target.get("last_verdict") or 0),
+                   target.get("control") or "", target.get("fnum") or "")
+    move_ids, event_ids, fact_ids = [], set(), set()
+    for snap in undo:
+        for mid in snap.get("move_ids") or []:
+            try:
+                move_ids.append(int(mid))
+            except (TypeError, ValueError):
+                pass
+        try:
+            if snap.get("event_id"):
+                event_ids.add(int(snap["event_id"]))
+        except (TypeError, ValueError):
+            pass
+        try:
+            if snap.get("fact_id"):
+                fact_ids.add(int(snap["fact_id"]))
+        except (TypeError, ValueError):
+            pass
+    for snap in undo:
+        try:
+            import ranking
+            ranking.revert_losses(snap.get("loss") or {})
+        except Exception:
+            log.exception("Не удалось откатить потери вердикта войны")
+        try:
+            eid = int(snap.get("event_id") or 0)
+            if eid:
+                db.delete_world_event(eid)
+        except Exception:
+            log.exception("Не удалось удалить событие откатываемого вердикта")
+        try:
+            fid = int(snap.get("fact_id") or 0)
+            if fid:
+                db.delete_fact(fid)
+        except Exception:
+            log.exception("Не удалось удалить факт откатываемого вердикта")
+    db.war_mark_unprocessed(move_ids)
+    try:
+        t = world.tension()
+        before = target.get("tension_before") or {}
+        for iso, value in before.items():
+            if iso and value is not None:
+                t[iso] = float(value)
+        world.save_tension(t)
+    except Exception:
+        log.exception("Не удалось восстановить напряжённость после отката вердикта")
+    data = _load_war_history()
+    if idx:
+        data[str(wid)] = stack[:idx]
+    else:
+        data.pop(str(wid), None)
+    _save_war_history(data)
+    target = dict(target)
+    target["rolled_back_verdicts"] = len(undo)
+    target["move_ids"] = move_ids
+    return target
 
 
 def _history_entries(wid: int) -> list:
@@ -553,61 +632,193 @@ def _move_user(move) -> str:
     return str(move.get("user_name") or move.get("user_id") or "—")
 
 
+def _move_list_line(move, idx=None) -> str:
+    who = _move_user(move)
+    country = ISO_RU.get(_move_country(move) or "", "")
+    state = "⚖️ в вердикте" if int(move.get("processed") or 0) else "⏳ в очереди"
+    date = str(move.get("rp_label") or "").strip()
+    head = f"{idx}. " if idx else ""
+    return (f"{head}#{move.get('id')} · {esc(who)}" + (f" · {esc(country)}" if country else "")
+            + f" · {state}" + (f" · 🗓 {esc(date)}" if date else ""))
+
+
 async def rollback_screen(wid: int):
     w = await db.arun(db.war_get, wid)
     if not w:
         return "❌ Война не найдена.", _kb([B("⬅️ К войнам", callback_data="war:l")])
-    pending = await db.arun(db.war_last_pending, wid)
+    pending_n = await db.arun(db.war_pending_count, wid)
+    total_n = await db.arun(db.war_moves_count, wid, None)
     history = await db.arun(_history_entries, wid)
     lines = [f"↩️ <b>ОТКАТ · {esc(_pair(w))}</b>", "",
-             "Откат доступен только администрации/владельцу. Можно откатить последний вердикт "
-             "и удалить последний ещё не обработанный ход.", ""]
-    if pending:
-        lines += ["📝 <b>Последний ожидающий ход:</b>", _move_brief(pending), ""]
-    else:
-        lines += ["📝 Ожидающих ходов нет.", ""]
+             "Откат доступен только администрации/владельцу.",
+             "Можно листать ходы и удалять любой ещё не обработанный, а также откатывать вердикты.", ""]
+    lines += [f"📝 Ходов всего: <b>{total_n}</b> · в очереди: <b>{pending_n}</b>", ""]
     if history:
-        last = history[-1]
-        lines += [f"⚖️ <b>Последний вердикт:</b> ход №{int(last.get('turn') or 0) + 1} · "
-                  f"ходов в нём: {len(last.get('move_ids') or [])}", ""]
+        lines += [f"⚖️ Сохранённых вердиктов: <b>{len(history)}</b> · "
+                  f"последний — ход №<b>{int(history[-1].get('turn') or 0) + 1}</b>", ""]
     else:
         lines += ["⚖️ Сохранённых вердиктов для отката нет.", ""]
     rows = []
-    if pending:
-        rows.append([B("🗑 Удалить последний ход", callback_data=f"war:rm:{wid}")])
+    if total_n:
+        rows.append([B(f"📝 Ходы в очереди ({pending_n})", callback_data=f"war:rml:{wid}:0:p")])
+        if pending_n != total_n:
+            rows.append([B(f"📜 Все ходы ({total_n})", callback_data=f"war:rml:{wid}:0:a")])
     if history:
-        rows.append([B("⚖️ Откатить последний вердикт", callback_data=f"war:rv:{wid}")])
+        rows.append([B(f"⚖️ Вердикты для отката ({len(history)})", callback_data=f"war:rvl:{wid}:0")])
     rows.append([B("⬅️ К войне", callback_data=f"war:s:{wid}")])
     return "\n".join(lines), _kb(*rows)
 
 
-async def rollback_move_screen(wid: int):
-    move = await db.arun(db.war_last_pending, wid)
-    if not move:
-        return ("↩️ Ожидающих ходов нет. Если ход уже вошёл в вердикт — сначала откати вердикт.",
-                _kb([B("⬅️ Назад", callback_data=f"war:rb:{wid}")]))
-    text = (f"🗑 <b>Удалить этот ход?</b>\n\n{_move_brief(move)}\n\n"
-            "Ход ещё не обработан вердиктом, поэтому его можно удалить без пересчёта войны.")
-    return text, _kb([B("✅ Да, удалить", callback_data=f"war:rmy:{wid}"),
-                      B("❌ Отмена", callback_data=f"war:rb:{wid}")])
-
-
-async def rollback_verdict_screen(wid: int):
-    snapshot = await db.arun(_peek_verdict_history, wid)
+async def rollback_moves_screen(wid: int, page: int = 0, flt: str = "p"):
     w = await db.arun(db.war_get, wid)
-    if not snapshot or not w:
+    if not w:
+        return "❌ Война не найдена.", _kb([B("⬅️ К войнам", callback_data="war:l")])
+    flt = "a" if str(flt or "p").lower().startswith("a") else "p"
+    processed = None if flt == "a" else 0
+    per = 5
+    total = await db.arun(db.war_moves_count, wid, processed)
+    pages = max(1, (total + per - 1) // per)
+    try:
+        page = max(0, min(pages - 1, int(page or 0)))
+    except (TypeError, ValueError):
+        page = 0
+    moves = await db.arun(db.war_moves_page, wid, processed, per, page * per) if total else []
+    title = "все ходы" if flt == "a" else "ходы в очереди"
+    lines = [f"📝 <b>ОТКАТ ХОДОВ · {esc(_pair(w))}</b>", "",
+             f"Показаны: <b>{title}</b> · стр. {page + 1}/{pages} · всего: <b>{total}</b>", ""]
+    if not moves:
+        lines.append("Ходов нет.")
+    rows = []
+    for i, m in enumerate(moves, page * per + 1):
+        lines.append(_move_list_line(m, i))
+        lines.append(f"   <i>{esc(shorten(str(m.get('text') or ''), 180))}</i>")
+        lines.append("")
+        icon = "🗑" if not int(m.get("processed") or 0) else "⚖️"
+        label = f"{icon} #{m.get('id')} · {shorten(_move_user(m), 14)} · {shorten(str(m.get('text') or ''), 22)}"
+        rows.append([B(label[:60], callback_data=f"war:rmi:{wid}:{m.get('id')}:{page}:{flt}")])
+    nav = []
+    if page > 0:
+        nav.append(B("◀️ Новее", callback_data=f"war:rml:{wid}:{page - 1}:{flt}"))
+    nav.append(B(f"{page + 1}/{pages}", callback_data=f"war:rml:{wid}:{page}:{flt}"))
+    if page < pages - 1:
+        nav.append(B("Старше ▶️", callback_data=f"war:rml:{wid}:{page + 1}:{flt}"))
+    if nav:
+        rows.append(nav)
+    rows.append([B(("• " if flt == "p" else "") + "В очереди", callback_data=f"war:rml:{wid}:0:p"),
+                 B(("• " if flt == "a" else "") + "Все ходы", callback_data=f"war:rml:{wid}:0:a")])
+    rows.append([B("↩️ К откату", callback_data=f"war:rb:{wid}"), B("⚔️ К войне", callback_data=f"war:s:{wid}")])
+    return "\n".join(lines), _kb(*rows)
+
+
+def _verdict_snap_for_move(history: list, move_id: int):
+    """(back-смещение от конца, снимок) для хода, вошедшего в сохранённый вердикт."""
+    for back, snap in enumerate(reversed(history or [])):
+        try:
+            if int(move_id) in [int(x) for x in (snap.get("move_ids") or [])]:
+                return back, snap
+        except (TypeError, ValueError):
+            continue
+    return None, None
+
+
+async def rollback_move_screen(wid: int, move_id: int = 0, page: int = 0, flt: str = "p"):
+    if int(move_id or 0):
+        move = await db.arun(db.war_get_move, int(move_id))
+    else:
+        move = await db.arun(db.war_last_pending, wid)
+    if not move or int(move.get("war_id") or 0) != int(wid):
+        return ("↩️ Ход не найден (возможно, его уже удалили).",
+                _kb([B("⬅️ К ходам", callback_data=f"war:rml:{wid}:0:{flt}"),
+                     B("↩️ К откату", callback_data=f"war:rb:{wid}")]))
+    processed = int(move.get("processed") or 0)
+    lines = [("⚖️ <b>Ход в вердикте</b>" if processed else "🗑 <b>Удалить этот ход?</b>"), "",
+             _move_list_line(move), "",
+             f"<i>{esc(shorten(str(move.get('text') or ''), 900))}</i>", ""]
+    rows = []
+    if not processed:
+        lines.append("Ход ещё не обработан вердиктом, поэтому его можно удалить без пересчёта войны.")
+        rows.append([B("✅ Да, удалить ход", callback_data=f"war:rmy:{wid}:{move.get('id')}")])
+    else:
+        history = await db.arun(_history_entries, wid)
+        back, snap = _verdict_snap_for_move(history, int(move.get("id") or 0))
+        if snap is None:
+            lines.append("Этот ход вошёл в вердикт, который уже вне сохранённой истории откатов "
+                         f"(хранятся последние {WAR_HISTORY_MAX}). Удалить его отдельно нельзя.")
+        else:
+            lines.append(f"Ход вошёл в <b>вердикт №{int(snap.get('turn') or 0) + 1}</b>."
+                         + (f" Вместе с ним откатятся ещё <b>{back}</b> более новых вердикт(ов)." if back else "")
+                         + "\nЧтобы убрать этот ход, откати вердикт — ходы вернутся в очередь, и нужный можно удалить.")
+            rows.append([B("↩️ Откатить вердикт с этим ходом", callback_data=f"war:rvi:{wid}:{back}")])
+    rows.append([B("⬅️ К ходам", callback_data=f"war:rml:{wid}:{page}:{flt}"),
+                 B("↩️ К откату", callback_data=f"war:rb:{wid}")])
+    return "\n".join(lines), _kb(*rows)
+
+
+async def rollback_verdicts_screen(wid: int, page: int = 0):
+    w = await db.arun(db.war_get, wid)
+    if not w:
+        return "❌ Война не найдена.", _kb([B("⬅️ К войнам", callback_data="war:l")])
+    history = await db.arun(_history_entries, wid)
+    if not history:
+        return ("⚖️ Сохранённых вердиктов нет.",
+                _kb([B("⬅️ К откату", callback_data=f"war:rb:{wid}")]))
+    per = 4
+    pages = max(1, (len(history) + per - 1) // per)
+    try:
+        page = max(0, min(pages - 1, int(page or 0)))
+    except (TypeError, ValueError):
+        page = 0
+    rev = list(reversed(history))
+    chunk = rev[page * per:(page + 1) * per]
+    lines = [f"⚖️ <b>ВЕРДИКТЫ ДЛЯ ОТКАТА · {esc(_pair(w))}</b>", "",
+             f"Стр. {page + 1}/{pages} · всего сохранено: <b>{len(history)}</b>", ""]
+    rows = []
+    for i, snap in enumerate(chunk, page * per):
+        back = i
+        turn_no = int(snap.get("turn") or 0) + 1
+        mids = snap.get("move_ids") or []
+        lines.append(f"<b>Вердикт №{turn_no}</b> · ходов: {len(mids)} · "
+                     f"{'последний' if back == 0 else f'откатит ещё {back} нов.'}")
+        lines.append(f"   <i>Фронт до: {esc(shorten(str(snap.get('front') or '—'), 100))}</i>\n")
+        rows.append([B(f"⚖️ Вердикт №{turn_no} · ходов {len(mids)}", callback_data=f"war:rvi:{wid}:{back}")])
+    nav = []
+    if page > 0:
+        nav.append(B("◀️ Новее", callback_data=f"war:rvl:{wid}:{page - 1}"))
+    nav.append(B(f"{page + 1}/{pages}", callback_data=f"war:rvl:{wid}:{page}"))
+    if page < pages - 1:
+        nav.append(B("Старше ▶️", callback_data=f"war:rvl:{wid}:{page + 1}"))
+    if nav:
+        rows.append(nav)
+    rows.append([B("↩️ К откату", callback_data=f"war:rb:{wid}"), B("⚔️ К войне", callback_data=f"war:s:{wid}")])
+    return "\n".join(lines), _kb(*rows)
+
+
+async def rollback_verdict_screen(wid: int, back: int = 0):
+    history = await db.arun(_history_entries, wid)
+    w = await db.arun(db.war_get, wid)
+    try:
+        back = max(0, int(back or 0))
+    except (TypeError, ValueError):
+        back = 0
+    if not history or not w or back >= len(history):
         return ("↩️ Сохранённого вердикта нет.",
-                _kb([B("⬅️ Назад", callback_data=f"war:rb:{wid}")]))
-    lines = [f"⚖️ <b>Откатить последний вердикт?</b>", "",
+                _kb([B("⬅️ К откату", callback_data=f"war:rb:{wid}")]))
+    undo = history[::-1][:back + 1]
+    snapshot = undo[-1]
+    undo_turns = [int(x.get("turn") or 0) + 1 for x in undo]
+    returned = sum(len(x.get("move_ids") or []) for x in undo)
+    lines = [f"⚖️ <b>Откатить вердикт{'ы' if len(undo) > 1 else ''}?</b>", "",
              f"Война: <b>{esc(_pair(w))}</b>",
-             f"Вердикт: <b>ход №{int(snapshot.get('turn') or 0) + 1}</b> · "
-             f"ходов вернётся в очередь: <b>{len(snapshot.get('move_ids') or [])}</b>",
-             f"Фронт до вердикта: {esc(shorten(str(snapshot.get('front') or '—'), 220))}", "",
-             "Будут восстановлены фронт, силы, контроль, номер хода и численность; "
-             "запись вердикта в мировой ленте и его факт удалятся, потери снимутся из статистики. "
-             "Сообщение в чате останется как след, а ходы вернутся в необработанные — их можно отредактировать или удалить."]
-    return "\n".join(lines), _kb([B("✅ Да, откатить", callback_data=f"war:rvy:{wid}"),
-                                  B("❌ Отмена", callback_data=f"war:rb:{wid}")])
+             f"Цель: <b>вердикт №{int(snapshot.get('turn') or 0) + 1}</b>", ""]
+    if len(undo) > 1:
+        lines.append(f"⚠️ Вместе с ним откатятся более новые вердикты: <b>{', '.join('№' + str(x) for x in undo_turns[1:])}</b>.")
+    lines += [f"В очередь вернётся ходов: <b>{returned}</b>",
+              f"Фронт до вердикта: {esc(shorten(str(snapshot.get('front') or '—'), 220))}", "",
+              "Будут восстановлены фронт, силы, контроль, номер хода и численность; "
+              "записи откатываемых вердиктов в мировой ленте и их факты удалятся, потери снимутся из статистики. "
+              "Ходы вернутся в необработанные — их можно отредактировать или удалить."]
+    return "\n".join(lines), _kb([B("✅ Да, откатить", callback_data=f"war:rvb:{wid}:{back}"),
+                                  B("⬅️ К вердиктам", callback_data=f"war:rvl:{wid}:0")])
 
 
 async def rollback_last_move(wid: int):
@@ -631,28 +842,50 @@ async def rollback_last_move(wid: int):
         _rollback_busy.discard(wid)
 
 
-async def rollback_last_verdict(wid: int):
+async def rollback_move(wid: int, move_id: int):
     if wid in _rollback_busy:
         return "⏳ Другой откат по этой войне уже выполняется."
     if wid in _busy:
         return "⏳ По этой войне сейчас считается вердикт — дождись его окончания."
     _rollback_busy.add(wid)
     try:
-        snapshot = await db.arun(_peek_verdict_history, wid)
-        if not snapshot:
-            return "❌ Сохранённого вердикта нет — откатывать нечего."
-        try:
-            await db.arun(_restore_verdict_sync, wid, snapshot)
-            await db.arun(_drop_verdict_history, wid)
-        except Exception:
-            log.exception("Не удалось откатить вердикт войны")
-            return "❌ Не удалось откатить вердикт — снимок сохранён, попробуй ещё раз."
+        move = await db.arun(_delete_pending_move_sync, wid, int(move_id))
+        if not move:
+            return "❌ Ход не найден в очереди (возможно, уже удалён или вошёл в вердикт)."
         _map_cache.clear()
-        return (f"✅ Вердикт откатан: восстановлено состояние до хода "
-                f"<b>№{int(snapshot.get('turn') or 0) + 1}</b>. "
-                f"В очередь возвращено ходов: <b>{len(snapshot.get('move_ids') or [])}</b>.")
+        return (f"✅ Удалён ход <b>#{move.get('id')}</b> · {esc(_move_user(move))}. "
+                f"Осталось ходов в очереди: <b>{await db.arun(db.war_pending_count, wid)}</b>.")
+    except Exception:
+        log.exception("Не удалось откатить ход войны")
+        return "❌ Не удалось удалить ход — попробуй ещё раз."
     finally:
         _rollback_busy.discard(wid)
+
+
+async def rollback_verdict_back(wid: int, back: int = 0):
+    if wid in _rollback_busy:
+        return "⏳ Другой откат по этой войне уже выполняется."
+    if wid in _busy:
+        return "⏳ По этой войне сейчас считается вердикт — дождись его окончания."
+    _rollback_busy.add(wid)
+    try:
+        snapshot = await db.arun(_restore_verdict_to_sync, wid, int(back or 0))
+        if not snapshot:
+            return "❌ Сохранённого вердикта нет — откатывать нечего."
+        _map_cache.clear()
+        rolled = int(snapshot.get("rolled_back_verdicts") or 1)
+        return (f"✅ Откатано вердикт(ов): <b>{rolled}</b>; восстановлено состояние до хода "
+                f"<b>№{int(snapshot.get('turn') or 0) + 1}</b>. "
+                f"В очередь возвращено ходов: <b>{len(snapshot.get('move_ids') or [])}</b>.")
+    except Exception:
+        log.exception("Не удалось откатить вердикт войны")
+        return "❌ Не удалось откатить вердикт — снимок сохранён, попробуй ещё раз."
+    finally:
+        _rollback_busy.discard(wid)
+
+
+async def rollback_last_verdict(wid: int):
+    return await rollback_verdict_back(wid, 0)
 
 
 ALLIANCE_RE = re.compile(r"союз|альянс|блок|пакт|договор|коалиц|НАТО|ОДКБ|Антант|Ось|Тройств", re.I)
@@ -1435,7 +1668,7 @@ async def war_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     kind = p[1] if len(p) > 1 else "l"
     wid = int(p[2]) if len(p) > 2 and p[2].isdigit() else 0
     staff = is_staff(q.from_user.id)
-    if kind in ("rb", "rm", "rmy", "rv", "rvy") and not staff:
+    if kind in ("rb", "rm", "rml", "rmi", "rmy", "rv", "rvl", "rvi", "rvb", "rvy") and not staff:
         await q.answer("Откат доступен только администрации/владельцу.", show_alert=True)
         return
     await q.answer()
@@ -1449,19 +1682,47 @@ async def war_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif kind == "rb":
         text, markup = await rollback_screen(wid)
         await edit_html(q, text, markup)
+    elif kind == "rml":
+        rpage = int(p[3]) if len(p) > 3 and str(p[3]).lstrip("-").isdigit() else 0
+        rflt = p[4] if len(p) > 4 else "p"
+        text, markup = await rollback_moves_screen(wid, rpage, rflt)
+        await edit_html(q, text, markup)
+    elif kind == "rmi":
+        rmid = int(p[3]) if len(p) > 3 and str(p[3]).isdigit() else 0
+        rpage = int(p[4]) if len(p) > 4 and str(p[4]).lstrip("-").isdigit() else 0
+        rflt = p[5] if len(p) > 5 else "p"
+        text, markup = await rollback_move_screen(wid, rmid, rpage, rflt)
+        await edit_html(q, text, markup)
     elif kind == "rm":
         text, markup = await rollback_move_screen(wid)
+        await edit_html(q, text, markup)
+    elif kind == "rmy":
+        rmid = int(p[3]) if len(p) > 3 and str(p[3]).isdigit() else 0
+        text = await (rollback_move(wid, rmid) if rmid else rollback_last_move(wid))
+        await edit_html(q, text, _kb([B("📝 К ходам", callback_data=f"war:rml:{wid}:0:p"),
+                                      B("↩️ Ещё откат", callback_data=f"war:rb:{wid}"),
+                                      B("⚔️ К войне", callback_data=f"war:s:{wid}")]))
+    elif kind == "rvl":
+        rpage = int(p[3]) if len(p) > 3 and str(p[3]).lstrip("-").isdigit() else 0
+        text, markup = await rollback_verdicts_screen(wid, rpage)
+        await edit_html(q, text, markup)
+    elif kind == "rvi":
+        rback = int(p[3]) if len(p) > 3 and str(p[3]).lstrip("-").isdigit() else 0
+        text, markup = await rollback_verdict_screen(wid, rback)
         await edit_html(q, text, markup)
     elif kind == "rv":
         text, markup = await rollback_verdict_screen(wid)
         await edit_html(q, text, markup)
-    elif kind == "rmy":
-        text = await rollback_last_move(wid)
-        await edit_html(q, text, _kb([B("↩️ Ещё откат", callback_data=f"war:rb:{wid}"),
+    elif kind == "rvb":
+        rback = int(p[3]) if len(p) > 3 and str(p[3]).lstrip("-").isdigit() else 0
+        text = await rollback_verdict_back(wid, rback)
+        await edit_html(q, text, _kb([B("📝 К ходам в очереди", callback_data=f"war:rml:{wid}:0:p"),
+                                      B("↩️ Ещё откат", callback_data=f"war:rb:{wid}"),
                                       B("⚔️ К войне", callback_data=f"war:s:{wid}")]))
     elif kind == "rvy":
         text = await rollback_last_verdict(wid)
-        await edit_html(q, text, _kb([B("↩️ Ещё откат", callback_data=f"war:rb:{wid}"),
+        await edit_html(q, text, _kb([B("📝 К ходам в очереди", callback_data=f"war:rml:{wid}:0:p"),
+                                      B("↩️ Ещё откат", callback_data=f"war:rb:{wid}"),
                                       B("⚔️ К войне", callback_data=f"war:s:{wid}")]))
     elif kind == "map":
         await _send_war_map(q, context, wid)

@@ -140,6 +140,7 @@ _ADMIN1_FILE = os.path.join(_HERE, "world_admin1.geojson")
 _PLACES_FILE = os.path.join(_HERE, "world_places.geojson")
 _HIST_FILE = os.path.join(_HERE, "world_historical.json.gz")
 _map_year = ContextVar("warmap_year", default=0)
+_geo_override = ContextVar("warmap_geo_override", default=None)
 HIST_ERA_BOUNDS = ((1907, 1900), (1919, 1914), (1929, 1920), (1937, 1930), (1944, 1938),
                    (1955, 1945), (1991, 1960), (1999, 1994), (2009, 2000))
 # в карте 1930 года в датасете нет полигона СССР/России — берём его из соседней карты 1938 года
@@ -228,6 +229,39 @@ CAPITAL_COORDS = {
     "LBY": (13.19, 32.89), "SYR": (36.29, 33.51), "JOR": (35.93, 31.95), "ARE": (54.37, 24.45),
 }
 
+# Исторические коды -> современный ISO: нужны, чтобы подпись и рамка страны
+# считались по её настоящей столице, а не по самому большому куску (Синьцзян/Корея/Маньчжурия).
+_CAPITAL_ALIAS = {
+    "H_QING_EMPIRE": "CHN", "H_MANCHU_EMPIRE": "CHN", "H_REPUBLIC_OF_CHINA": "CHN",
+    "H_CHINESE_WARLORDS": "CHN", "H_IMPERIAL_JAPAN": "JPN",
+    "H_USSR": "RUS", "H_RSFSR": "RUS", "H_RUSSIAN_EMPIRE": "RUS",
+    "H_THIRD_REICH": "DEU", "H_WEIMAR": "DEU", "H_GERMAN_EMPIRE": "DEU", "H_GDR": "DEU",
+    "H_KINGDOM_ITALY": "ITA", "H_ITALIAN_SOCIAL": "ITA",
+    "H_OTTOMAN": "TUR", "H_OTTOMAN_SULTANATE": "TUR",
+    "H_AUSTRO_HUNGARY": "AUT", "H_AUSTRIA_HUNGARY": "AUT",
+    "H_KINGDOM_HUNGARY": "HUN", "H_KINGDOM_ROMANIA": "ROU", "H_KINGDOM_BULGARIA": "BGR",
+    "H_KINGDOM_GREECE": "GRC", "H_KINGDOM_SERBIA": "SRB", "H_YUGOSLAVIA": "SRB",
+    "H_KINGDOM_EGYPT": "EGY", "H_KINGDOM_LIBYA": "LBY", "H_ABYSSINIA": "ETH",
+    "H_PERSIA": "IRN", "H_SIAM": "THA",
+}
+# historical-basemaps хранит части одного государства отдельными фичами — склеиваем их.
+_HIST_GEO_MERGE = {
+    "H_CHINESE_WARLORDS": "CHN",       # собственно Китай в 1920–1938
+    "H_MANCHU_EMPIRE": "CHN",          # Китай/Цин в 1900–1914
+    "H_IMPERIAL_JAPAN": "JPN",         # Японская империя в 1900
+}
+# Если в войне указан исторический код, которого нет в геоданных, рисуем ему
+# геометрию соответствующей страны (иначе карта остаётся без страны игрока).
+_HIST_MAP_ALIAS = {
+    **_HIST_GEO_MERGE,
+    "H_QING_EMPIRE": "CHN", "H_REPUBLIC_OF_CHINA": "CHN",
+    "H_USSR": "RUS", "H_RSFSR": "RUS", "H_RUSSIAN_EMPIRE": "RUS",
+    "H_THIRD_REICH": "DEU", "H_WEIMAR": "DEU", "H_GERMAN_EMPIRE": "DEU", "H_GDR": "DEU",
+    "H_KINGDOM_ITALY": "ITA", "H_ITALIAN_SOCIAL": "ITA", "H_OTTOMAN": "TUR",
+    "H_OTTOMAN_SULTANATE": "TUR", "H_KINGDOM_EGYPT": "EGY", "H_KINGDOM_LIBYA": "LBY",
+    "H_ABYSSINIA": "ETH", "H_PERSIA": "IRN", "H_SIAM": "THA",
+}
+
 _FONT_CANDIDATES = [
     "DejaVuSans.ttf", "DejaVuSans-Bold.ttf",
     r"C:\Windows\Fonts\arial.ttf", r"C:\Windows\Fonts\arialbd.ttf",
@@ -253,7 +287,10 @@ HIST_NAME_RU = {
     "ussr": "СССР", "soviet union": "СССР", "russian empire": "Российская империя",
     "czechoslovakia": "Чехословакия", "yugoslavia": "Югославия",
     "ottoman empire": "Османская империя", "austria hungary": "Австро-Венгрия",
-    "empire of japan": "Японская империя", "german empire": "Германская империя",
+    "empire of japan": "Японская империя", "imperial japan": "Японская империя",
+    "german empire": "Германская империя", "manchu empire": "Китай",
+    "republic of china": "Китайская республика", "chinese warlords": "Китайские милитаристы",
+    "korea": "Корея", "korea (ussr)": "Северная Корея", "korea (usa)": "Южная Корея",
     "british raj": "Британская Индия", "dutch east indies": "Голландская Ост-Индия",
     "french indo china": "Французский Индокитай",
     "eritrea": "Эритрея", "eritrea (italy)": "Эритрея (Италия)",
@@ -273,7 +310,7 @@ def _hist_rec_name(iso, orig):
 def _name(iso):
     iso = str(iso or "").upper()
     if _map_year.get():
-        rec = _geo_for(_map_year.get()).get(iso)
+        rec = _geo().get(iso)
         if rec and rec.get("name"):
             return rec["name"]
     return ISO_RU.get(iso, iso)
@@ -332,7 +369,7 @@ def _ring_bbox(ring):
 
 
 def _visible(rec, bounds):
-    b = rec["bbox"]
+    b = rec.get("all_bbox") or rec["bbox"]
     return not (b[2] < bounds[0] or b[0] > bounds[2] or b[3] < bounds[1] or b[1] > bounds[3])
 
 
@@ -352,6 +389,106 @@ def _pick_era(year) -> int:
     return 2010
 
 
+def _point_in_ring(x: float, y: float, ring) -> bool:
+    """Точка внутри полигона (луч вправо), без внешних библиотек."""
+    inside = False
+    n = len(ring)
+    if n < 3:
+        return False
+    j = n - 1
+    for i in range(n):
+        xi, yi = float(ring[i][0]), float(ring[i][1])
+        xj, yj = float(ring[j][0]), float(ring[j][1])
+        if ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-15) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def _seg_dist2(px, py, ax, ay, bx, by):
+    dx, dy = bx - ax, by - ay
+    if abs(dx) + abs(dy) < 1e-15:
+        return (px - ax) ** 2 + (py - ay) ** 2
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
+    return (px - (ax + dx * t)) ** 2 + (py - (ay + dy * t)) ** 2
+
+
+def _ring_point_dist2(ring, x, y):
+    if _point_in_ring(x, y, ring):
+        return 0.0
+    n = len(ring)
+    best = 1e30
+    for i in range(n):
+        ax, ay = float(ring[i][0]), float(ring[i][1])
+        bx, by = float(ring[(i + 1) % n][0]), float(ring[(i + 1) % n][1])
+        best = min(best, _seg_dist2(x, y, ax, ay, bx, by))
+    return best
+
+
+def _ring_centroid(ring):
+    """Центр тяжести кольца; если он вне полигона — центр его bbox."""
+    n = len(ring)
+    s = cx = cy = 0.0
+    for i in range(n):
+        x0, y0 = float(ring[i][0]), float(ring[i][1])
+        x1, y1 = float(ring[(i + 1) % n][0]), float(ring[(i + 1) % n][1])
+        cr = x0 * y1 - x1 * y0
+        s += cr
+        cx += (x0 + x1) * cr
+        cy += (y0 + y1) * cr
+    bb = _ring_bbox(ring)
+    bc = ((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2)
+    if abs(s) < 1e-12:
+        return bc
+    pt = (cx / (3 * s), cy / (3 * s))
+    return pt if _point_in_ring(pt[0], pt[1], ring) else bc
+
+
+def _capital_xy(iso: str):
+    iso = str(iso or "").upper()
+    return CAPITAL_COORDS.get(iso) or CAPITAL_COORDS.get(_CAPITAL_ALIAS.get(iso, ""))
+
+
+def _geo_rel(a, b):
+    """Отношение регионов; исторические коды (H_…) сравниваем как их современные аналоги."""
+    aa = _HIST_MAP_ALIAS.get(str(a or "").upper(), str(a or "").upper())
+    bb = _HIST_MAP_ALIAS.get(str(b or "").upper(), str(b or "").upper())
+    try:
+        return geo.relation(aa, bb)
+    except Exception:
+        return "unknown"
+
+
+def _core_ring(iso: str, rings: list):
+    """Главное кольцо страны: то, где столица (иначе — самое большое по площади)."""
+    if not rings:
+        return []
+    pt = _capital_xy(iso)
+    if pt:
+        for ring in rings:
+            if _point_in_ring(pt[0], pt[1], ring):
+                return ring
+        return min(rings, key=lambda r: _ring_point_dist2(r, pt[0], pt[1]))
+    return max(rings, key=_ring_area)
+
+
+def _bbox_gap(a, b):
+    gx = max(0.0, a[0] - b[2], b[0] - a[2])
+    gy = max(0.0, a[1] - b[3], b[1] - a[3])
+    return gx, gy
+
+
+def _core_bbox(core_bb, boxes, pad=2.5):
+    """Рамка страны по главному кольцу и прилегающим частям (без далёких колоний/Аляски)."""
+    out = list(core_bb)
+    for bb in boxes:
+        gx, gy = _bbox_gap(core_bb, bb)
+        if gx <= pad and gy <= pad:
+            out = [min(out[0], bb[0]), min(out[1], bb[1]),
+                   max(out[2], bb[2]), max(out[3], bb[3])]
+    return tuple(out)
+
+
 def _make_geo_rec(iso: str, name: str, rings: list):
     clean = []
     for ring in rings or []:
@@ -362,9 +499,15 @@ def _make_geo_rec(iso: str, name: str, rings: list):
     if not clean:
         return None
     main = max(clean, key=_ring_area)
-    bb = _ring_bbox(main)
-    label = ((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2)
-    return {"iso": iso, "name": name, "rings": clean, "main": main, "bbox": bb, "label": label}
+    core = _core_ring(iso, clean)
+    boxes = [_ring_bbox(r) for r in clean]
+    core_bb = _ring_bbox(core)
+    bbox = _core_bbox(core_bb, boxes)
+    all_bbox = (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                max(b[2] for b in boxes), max(b[3] for b in boxes))
+    label = _ring_centroid(core)
+    return {"iso": iso, "name": name, "rings": clean, "main": main,
+            "bbox": bbox, "all_bbox": all_bbox, "label": label}
 
 
 @lru_cache(maxsize=1)
@@ -405,8 +548,11 @@ def _neo_geo():
             label = (float(lx), float(ly)) if lx is not None and ly is not None else ((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2)
         except (TypeError, ValueError):
             label = ((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2)
+        boxes = [_ring_bbox(r) for r in clean]
+        all_bbox = (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                    max(b[2] for b in boxes), max(b[3] for b in boxes))
         rec = {"iso": iso, "name": name, "rings": clean, "main": main, "bbox": bb, "label": label,
-               "owner": _dep_owner(iso, str(props.get("NAME") or name or ""), 0)}
+               "all_bbox": all_bbox, "owner": _dep_owner(iso, str(props.get("NAME") or name or ""), 0)}
         old = out.get(iso)
         if not old or _ring_area(main) > _ring_area(old["main"]):
             out[iso] = rec
@@ -443,6 +589,11 @@ def _geo_for(era: int):
         if not iso:
             continue
         nm = str(feat.get("name") or iso)
+        low = nm.casefold()
+        if iso == "KOR" and any(k in low for k in ("ussr", "soviet", "dprk", "people's democratic",
+                                                    "north korea", "демократ")):
+            iso = "PRK"                    # 1945: северная зона оккупации — это КНДР, а не Южная Корея
+        iso = _HIST_GEO_MERGE.get(iso, iso)
         rec = grouped.setdefault(iso, {"name": nm, "names": [], "rings": []})
         if nm and nm not in rec["names"]:
             rec["names"].append(nm)
@@ -472,6 +623,9 @@ def _geo_for(era: int):
 
 
 def _geo():
+    ov = _geo_override.get()
+    if ov is not None:
+        return ov
     return _geo_for(_map_year.get())
 
 
@@ -479,7 +633,7 @@ def _country(iso):
     iso = str(iso or "").upper()
     rec = _geo().get(iso)
     if not rec and _map_year.get():
-        rec = _neo_geo().get(iso)
+        rec = _geo().get(_HIST_MAP_ALIAS.get(iso, "")) or _neo_geo().get(iso)
     return rec
 
 
@@ -669,13 +823,14 @@ def _capital(iso):
         cap = str((f or {}).get("capital") or "").strip()
     except Exception:
         pass
+    alias = _CAPITAL_ALIAS.get(iso, "")
     if not cap:
         try:
             import wikiphoto
-            cap = wikiphoto.CAPITALS.get(iso) or ""
+            cap = wikiphoto.CAPITALS.get(iso) or wikiphoto.CAPITALS.get(alias) or ""
         except Exception:
             pass
-    xy = CAPITAL_COORDS.get(iso)
+    xy = CAPITAL_COORDS.get(iso) or CAPITAL_COORDS.get(alias)
     rec = _country(iso)
     if xy:
         return xy[0], xy[1], cap or "столица", True
@@ -901,7 +1056,7 @@ def _front_points(proj, ra, rb, a, b):
     """Возвращает (points, adjacent, center) для линии фронта."""
     if not ra or not rb:
         return [], False, None
-    adjacent = geo.relation(a, b) in ("border", "region") if a and b else True
+    adjacent = _geo_rel(a, b) in ("border", "region") if a and b else True
     if adjacent:
         shared = _shared_border(ra, rb)
         if len(shared) >= 4:
@@ -916,7 +1071,7 @@ def _front_points(proj, ra, rb, a, b):
     x0, y0 = proj.xy(*p1)
     x1, y1 = proj.xy(*p2)
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-    adjacent = geo.relation(a, b) in ("border", "region") if a and b else True
+    adjacent = _geo_rel(a, b) in ("border", "region") if a and b else True
     if adjacent:
         ux, uy = _tangent_at(proj, ra, *p1)
         if not ux and not uy:
@@ -1434,7 +1589,7 @@ def _text_country_focus(a, b, front_text=""):
 
 def _theater_geometry(ra, rb, a, b, ctl, resolved, front_text="", extra_boxes=None):
     """Выбрать кадр: все реальные точки боёв, а не середина океана и не просто упоминание страны."""
-    rel = geo.relation(a, b) if a and b else "unknown"
+    rel = _geo_rel(a, b) if a and b else "unknown"
     adj = rel in ("border", "region", "near")
     gap = _capital_gap(a, b)
     far = (not adj) or gap > 6000
@@ -1656,6 +1811,21 @@ def _clip_halfplane(poly, a, b, c):
         if cin:
             out.append(cur)
         prev, fprev = cur, fcur
+    return out
+
+
+def _subtract_box_from_ring(ring, box):
+    """Кольцо минус прямоугольник (4 полуплоскости): вырезает Корею из Японской империи."""
+    x0, y0, x1, y1 = box
+    poly = [(float(p[0]), float(p[1])) for p in (ring or [])
+            if isinstance(p, (list, tuple)) and len(p) >= 2]
+    if len(poly) < 3:
+        return []
+    out = []
+    for a, b, c in ((1.0, 0.0, x0), (-1.0, 0.0, -x1), (0.0, 1.0, y0), (0.0, -1.0, -y1)):
+        part = _clip_halfplane(poly, a, b, c)
+        if len(part) >= 3 and _ring_area(part) > 1e-4:
+            out.append(part)
     return out
 
 
@@ -2656,7 +2826,7 @@ def _wrap(text, n=80):
 def _theater_bounds(ra, rb, a, b):
     """Для соседних стран — крупный план участка границы, а не вся Евразия."""
     if ra and rb:
-        rel = geo.relation(a, b) if a and b else "unknown"
+        rel = _geo_rel(a, b) if a and b else "unknown"
         if rel in ("border", "region"):
             shared = _shared_border(ra, rb)
             if shared:
@@ -2734,6 +2904,75 @@ def _expand_for_strikes(bounds, a, b, theater=None):
     return lon0, lat0, lon1, lat1
 
 
+def _bbox_area(box) -> float:
+    return max(0.0, box[2] - box[0]) * max(0.0, box[3] - box[1])
+
+
+def _boxes_intersect(a, b) -> bool:
+    return a[2] > b[0] and a[0] < b[2] and a[3] > b[1] and a[1] < b[3]
+
+
+def _prepare_render_geo(w: dict, era: int):
+    """Копия геометрии на один рендер: алиасы исторических кодов и Корея без наложения на Японию."""
+    if not era:
+        return None
+    try:
+        geo_map = dict(_geo_for(era))
+        neo = _neo_geo()
+        sides = {str(w.get("a") or "").upper(), str(w.get("b") or "").upper()} - {""}
+        for iso in list(sides):
+            if iso in geo_map:
+                continue
+            target = _HIST_MAP_ALIAS.get(iso)
+            if target and target in geo_map:
+                rec = dict(geo_map[target])
+                rec["iso"] = iso
+                rec["name"] = ISO_RU.get(iso) or rec.get("name") or iso
+                geo_map[iso] = rec
+                if target not in sides:
+                    geo_map.pop(target, None)      # не дублируем ту же территорию под другим кодом
+            elif iso in neo:
+                geo_map[iso] = neo[iso]
+        kside = sides & {"KOR", "PRK"}
+        if kside and era != 1900:
+            for iso in ("KOR", "PRK"):
+                if iso not in geo_map and iso in neo:
+                    geo_map[iso] = neo[iso]
+            boxes = []
+            for iso in ("KOR", "PRK"):
+                rec = geo_map.get(iso) or neo.get(iso)
+                if rec and rec.get("rings"):
+                    core = _core_ring(iso, rec["rings"])
+                    if core:
+                        boxes.append(_ring_bbox(core))
+            jrec = geo_map.get("JPN")
+            if boxes and jrec:
+                kbox = (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                        max(b[2] for b in boxes), max(b[3] for b in boxes))
+                karea = max(1.0, _bbox_area(kbox))
+                new_rings, changed = [], False
+                for ring in jrec.get("rings") or []:
+                    rb = _ring_bbox(ring)
+                    if not _boxes_intersect(rb, kbox):
+                        new_rings.append(ring)
+                        continue
+                    changed = True
+                    cx, cy = (rb[0] + rb[2]) / 2, (rb[1] + rb[3]) / 2
+                    inside_c = kbox[0] <= cx <= kbox[2] and kbox[1] <= cy <= kbox[3]
+                    if (inside_c and _bbox_area(rb) <= karea * 1.35) or _bbox_area(rb) > karea * 2.5:
+                        continue            # Корея или огромный кусок империи (Корея+Маньчжурия+Китай)
+                    new_rings.extend(_subtract_box_from_ring(ring, kbox))
+                if changed:
+                    rec = _make_geo_rec("JPN", jrec.get("name") or ISO_RU.get("JPN", "Япония"), new_rings)
+                    if rec:
+                        rec["owner"] = jrec.get("owner", "")
+                        geo_map["JPN"] = rec
+        return geo_map
+    except Exception:
+        log.exception("Не удалось подготовить геометрию карты")
+        return None
+
+
 def build(w: dict, year=None):
     """Карта войны для эпохи года РП. Возвращает (PNG bytes, caption) или (None, причина)."""
     rp_year = 0
@@ -2749,9 +2988,15 @@ def build(w: dict, year=None):
             rp_year = 0
     era = _pick_era(rp_year)
     token = _map_year.set(era)
+    geo_token = None
     try:
+        geo_map = _prepare_render_geo(w, era)
+        if geo_map is not None:
+            geo_token = _geo_override.set(geo_map)
         return _build_render(w, era, rp_year)
     finally:
+        if geo_token is not None:
+            _geo_override.reset(geo_token)
         _map_year.reset(token)
 
 
