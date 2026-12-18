@@ -1,5 +1,6 @@
 """
-LLM.PY — запросы к Groq (цепочка моделей × ключей), Gemini и веб-поиску Ollama.
+LLM.PY — запросы к Gemini (основной провайдер: лучшая модель → быстрая → резерв),
+Groq (только аварийный запас) и веб-поиску Ollama.
 
 Что исправлено по сравнению со старой версией:
 - Вырезаются блоки <think>…</think> (Qwen3 отдаёт «рассуждения» прямо в ответе).
@@ -128,9 +129,11 @@ def _retry_wait(resp, attempt: int) -> float:
 
 async def call_gemini(messages: list, temperature: float = 0.3, key: str = None, model: str = None, thinking: str = "",
                       timeout: float = None, attempts: int = 2):
-    """Gemini (по умолчанию запасной GEMINI_KEY / GEMINI_MODEL) или заданные key/model (вердикты войн).
+    """Gemini (по умолчанию GEMINI_KEY / GEMINI_MODEL) или заданные key/model.
     timeout — сколько секунд ждать ответ (модели с «раздумьями» отвечают долго); attempts — число попыток при перегрузке (503/500/429)."""
-    key, model = key or C.GEMINI_KEY, model or C.GEMINI_MODEL
+    keys = getattr(C, "GEMINI_KEYS", None) or []
+    key = key or getattr(C, "GEMINI_KEY", None) or (keys[0] if keys else None)
+    model = model or getattr(C, "GEMINI_MODEL", None) or getattr(C, "GEMINI_BEST_MODEL", "gemini-4-hydrogen")
     if not key or _gemini_dead.get(model, 0) > time.time():
         return None
     system_prompt, contents = "", []
@@ -188,6 +191,48 @@ async def call_gemini(messages: list, temperature: float = 0.3, key: str = None,
     return None
 
 
+def _gemini_keys_for(role: str = "") -> list:
+    """Ключи Gemini по роли: для войны сначала GEMINI_WAR_KEYS, затем обычные GEMINI_KEYS."""
+    if role == "war":
+        base = list(getattr(C, "GEMINI_WAR_KEYS", None) or []) + list(getattr(C, "GEMINI_KEYS", None) or [])
+        if not base and getattr(C, "GEMINI_KEY", None):
+            base = [C.GEMINI_KEY]
+    else:
+        base = list(getattr(C, "GEMINI_KEYS", None) or [])
+        if not base and getattr(C, "GEMINI_KEY", None):
+            base = [C.GEMINI_KEY]
+    return [k for k in dict.fromkeys(k for k in base if k)]
+
+
+async def _gemini_role_call(role: str, messages: list, temperature: float = 0.3, models=None, keys=None,
+                            thinking: str = "", timeout: float = None):
+    """Перебор цепочки моделей и ключей Gemini: лучшая модель -> быстрая -> резерв."""
+    key_list = [k for k in (keys if keys is not None else _gemini_keys_for(role)) if k]
+    if not key_list:
+        return None
+    chain = list(models if models is not None else
+                 ((getattr(C, "GEMINI_MODEL_CHAINS", {}) or {}).get(role) or [getattr(C, "GEMINI_MODEL", "gemini-4-hydrogen")]))
+    chain = [str(m or "").strip() for m in chain if str(m or "").strip()]
+    for model in chain:
+        if _gemini_dead.get(model, 0) > time.time():
+            continue
+        for key in key_list:
+            if _key_cool.get(key, 0) > time.time():
+                continue
+            res = await call_gemini(messages, temperature, key=key, model=model, thinking=thinking,
+                                    timeout=timeout, attempts=1)
+            if res:
+                return res
+            if _gemini_dead.get(model, 0) > time.time():
+                break                                        # модели нет — нет смысла перебирать ключи
+    return None
+
+
+async def call_gemini_role(role: str, messages: list, temperature: float = 0.3):
+    """Основной вызов Gemini для роли: перебирает лучшую модель и резервные ключи."""
+    return await _gemini_role_call(role, messages, temperature)
+
+
 async def _wait_war_result(tasks: list, deadline: float):
     """Ждёт первый непустой результат задач до deadline; возвращает (результат, ещё_работающие)."""
     pending = set(tasks)
@@ -220,11 +265,12 @@ async def _stop_tasks(tasks: list):
 
 
 async def _ask_war(messages: list, temperature: float):
-    """Быстрый вердикт по войне: военная Gemini и запасная цепочка работают наперегонки.
+    """Вердикт по войне: лучшая Gemini-модель и запасная цепочка работают наперегонки.
 
     Общий лимит — WAR_LLM_TIMEOUT, чтобы бот не ждал минутами. Сначала даём короткую фору
-    военной модели; если она молчит, параллельно запускаем Groq/обычную Gemini и берём
-    первый готовый ответ. Незавершённые запросы отменяются.
+    основной модели (gemini-4-hydrogen); если она молчит, параллельно запускаем следующую
+    модель цепочки (gemini-3.8-flash/резерв) и, только если заданы ключи Groq, — Groq как
+    последний аварийный вариант. Незавершённые запросы отменяются.
     """
     loop = asyncio.get_running_loop()
     total = max(1.0, min(120.0, float(C.WAR_LLM_TIMEOUT)))
@@ -232,16 +278,21 @@ async def _ask_war(messages: list, temperature: float):
     tasks = []
     try:
         now = time.time()
-        keys = [k for k in dict.fromkeys(C.GEMINI_WAR_KEYS) if _key_cool.get(k, 0) <= now]
+        all_keys = _gemini_keys_for("war")
+        active_keys = [k for k in all_keys if _key_cool.get(k, 0) <= now]
+        chain = list((getattr(C, "GEMINI_MODEL_CHAINS", {}) or {}).get("war") or [C.GEMINI_WAR_MODEL])
+        chain = [str(m or "").strip() for m in chain if str(m or "").strip()]
+        primary_model = chain[0] if chain else C.GEMINI_WAR_MODEL
         war_tasks = []
-        for key in keys:
-            t = asyncio.create_task(call_gemini(
-                messages, temperature, key=key, model=C.GEMINI_WAR_MODEL,
-                thinking=C.GEMINI_WAR_THINKING,
-                timeout=max(1.0, min(float(C.GEMINI_WAR_TIMEOUT), total)),
-                attempts=1,
-            ))
-            war_tasks.append(t)
+        if _gemini_dead.get(primary_model, 0) <= now:
+            for key in active_keys:
+                t = asyncio.create_task(call_gemini(
+                    messages, temperature, key=key, model=primary_model,
+                    thinking=C.GEMINI_WAR_THINKING,
+                    timeout=max(1.0, min(float(C.GEMINI_WAR_TIMEOUT), total)),
+                    attempts=1,
+                ))
+                war_tasks.append(t)
         tasks.extend(war_tasks)
         war_pending = set(war_tasks)
         if war_tasks:
@@ -250,17 +301,25 @@ async def _ask_war(messages: list, temperature: float):
             if result:
                 return result
             war_pending = pending
-            log.info("Война: военная Gemini %s — подключаю быструю запасную цепочку",
+            log.info("Война: Gemini %s — подключаю быструю запасную цепочку",
                      "ещё думает" if war_pending else "не ответила")
-        fallback = [asyncio.create_task(call_groq("verdict", messages, temperature))]
-        tasks.append(fallback[0])
-        if C.GEMINI_KEY:
-            left = max(1.0, deadline - loop.time())
-            t = asyncio.create_task(call_gemini(
-                messages, temperature, timeout=max(1.0, min(45.0, left)), attempts=1,
+        fallback = []
+        models_tail = [m for m in chain[1:] if m] or [getattr(C, "GEMINI_FAST_MODEL", "gemini-3.8-flash")]
+        left = max(1.0, deadline - loop.time())
+        if active_keys and any(_gemini_dead.get(m, 0) <= now for m in models_tail):
+            t = asyncio.create_task(_gemini_role_call(
+                "war", messages, temperature, models=models_tail, keys=active_keys,
+                timeout=max(1.0, min(float(C.GEMINI_WAR_TIMEOUT), left)),
             ))
             fallback.append(t)
             tasks.append(t)
+        # Groq — только если Gemini для войны вообще недоступен (нет ключей/все модели мертвы).
+        if not fallback and not war_pending and getattr(C, "GROQ_KEYS", None):
+            t = asyncio.create_task(call_groq("verdict", messages, temperature))
+            fallback.append(t)
+            tasks.append(t)
+        if not fallback and not war_pending:
+            return None
         result, _pending = await _wait_war_result(list(war_pending) + fallback, deadline)
         return result
     finally:
@@ -268,16 +327,18 @@ async def _ask_war(messages: list, temperature: float):
 
 
 async def ask(role: str, messages: list, temperature: float = 0.3):
-    """Groq (цепочка) -> Gemini. Возвращает текст или None.
-    role='war' — вердикты по войнам: военная Gemini и быстрая запасная цепочка идут наперегонки
+    """Gemini (лучшая модель -> быстрая -> резерв), Groq — только аварийный запас.
+    role='war' — вердикты по войнам: основная модель Gemini и запасная цепочка идут наперегонки
     с общим дедлайном WAR_LLM_TIMEOUT."""
     if role == "war":
         return await _ask_war(messages, temperature)
-    result = await call_groq(role, messages, temperature)
+    result = await call_gemini_role(role, messages, temperature)
     if result:
         return result
-    log.warning("Groq не ответил (роль %s), пробую Gemini", role)
-    return await call_gemini(messages, temperature)
+    if getattr(C, "GROQ_KEYS", None):
+        log.info("Gemini не ответил (роль %s), пробую Groq", role)
+        return await call_groq(role, messages, temperature)
+    return None
 
 
 async def search_web(query: str):

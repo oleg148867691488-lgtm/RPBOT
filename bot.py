@@ -33,6 +33,7 @@ import events
 import agency
 import access
 import adminpanel
+import civilwars
 import guarantees
 import agencyui
 import ownerpanel
@@ -123,6 +124,10 @@ async def post_init(app: Application):
     import geo
     geo.load_dynamic(db.get_setting("geo_custom"))                       # новые государства после референдумов
     try:
+        civilwars.sync_labels()                                          # подписи повстанцев из активных гражданских войн
+    except Exception:
+        log.exception("Не удалось загрузить подписи гражданских войн")
+    try:
         import histallies
         await db.arun(histallies.tick)                                   # союзы и блоки — по году РП
     except Exception:
@@ -165,6 +170,8 @@ async def post_init(app: Application):
         BotCommand("hq", "Штаб агентства"),
         BotCommand("war", "Войны: ходы и меню"),
         BotCommand("war_verdict", "Вердикт по войне"),
+        BotCommand("cwar", "Гражданские войны: меню и создание"),
+        BotCommand("csupport", "Поддержать сторону в гражданской войне"),
         BotCommand("action", "Решение своей страны"),
         BotCommand("timeline", "Хроника страны/темы"),
         BotCommand("year", "Дата в РП"),
@@ -266,6 +273,8 @@ def main():
     app.add_handler(CommandHandler("terror", gc.terror_command))
     app.add_handler(CommandHandler("war", wars.war_command))
     app.add_handler(CommandHandler("war_verdict", wars.verdict_command))
+    app.add_handler(CommandHandler("cwar", civilwars.cwar_command))
+    app.add_handler(CommandHandler("csupport", civilwars.csupport_command))
     app.add_handler(CommandHandler("spy", gc.spy_command))
     app.add_handler(CommandHandler("loot", gc.loot_command))
     app.add_handler(CommandHandler(["agents", "agency"], agencyui.agents_ui_command))      # агентство с кнопками
@@ -409,6 +418,7 @@ def main():
     app.add_handler(CallbackQueryHandler(blocs.callback, pattern=r"^bl:"))
     app.add_handler(CallbackQueryHandler(guarantees.callback, pattern=r"^gt:"))
     app.add_handler(CallbackQueryHandler(persons.callback, pattern=r"^pd:"))
+    app.add_handler(CallbackQueryHandler(civilwars.callback, pattern=r"^cw:"))
     app.add_handler(CallbackQueryHandler(wars.war_callback, pattern=r"^war:"))
     app.add_handler(CallbackQueryHandler(cmd.menu_callback, pattern=r"^menu_"))
     app.add_handler(CallbackQueryHandler(themes.callback, pattern=r"^dn:"))

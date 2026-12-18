@@ -466,6 +466,12 @@ async def _simulate(bot):
     occ = occupied()
     rp = get_rp_datetime()
     for x, y in world.wars():
+        try:
+            import civilwars
+            if civilwars.is_civil_pair(x, y):                # гражданские войны ИИ не ведёт и не мирит
+                continue
+        except Exception:
+            pass
         side_a, side_b = _war_parties(x, y)
         if (side_a | side_b) & occ:                      # в войне участвует игрок — ИИ её не ведёт и не мирит
             continue

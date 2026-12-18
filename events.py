@@ -286,6 +286,12 @@ def _market_shock(iso: str, sev: int):
 
 
 def _name(iso: str) -> str:
+    try:
+        import civilwars
+        if civilwars.is_rebel(iso):
+            return civilwars.side_name(iso)
+    except Exception:
+        pass
     return ISO_RU.get(iso, iso)
 
 
@@ -934,6 +940,11 @@ async def tick(bot):
         await society.ideology_tick(bot)                    # волнения и восстания после смены идеологии
     except Exception:
         log.exception("Тик идеологической нестабильности не удался")
+    try:
+        import civilwars
+        await civilwars.tick(bot)                           # ИИ-соседи иногда поддерживают сторону в гражданской войне
+    except Exception:
+        log.exception("Тик гражданских войн не удался")
     try:
         import un
         await un.tick(bot)                                  # закрытие голосований ООН

@@ -353,6 +353,11 @@ def end_war(a: str, b: str) -> bool:
     d = war_allies()
     if d.pop(f"{a}|{b}", None) is not None or d.pop(f"{b}|{a}", None) is not None:
         db.set_setting("war_allies", json.dumps(d))
+    try:
+        import civilwars
+        civilwars.forget_pair(a, b)                 # завершённая гражданская война больше не активна
+    except Exception:
+        log.debug("Не удалось очистить метаданные гражданской войны", exc_info=True)
     return True
 
 
@@ -471,11 +476,16 @@ def reset_players_and_wars():
     for key, empty in (("mycountry", "{}"), ("wars", "[]"), ("war_allies", "{}"), ("aiwar_state", "{}"), ("aiwar_req", "{}"),
                        ("hist_wars_seeded", "[]"), ("hist_wars_closed", "[]"), ("hist_wars_year", ""),
                        ("hist_alliances_seeded", "[]"), ("hist_alliances_year", ""),
-                       ("guarantees_state", "{}"),
+                       ("guarantees_state", "{}"), ("civil_wars", "{}"),
                        ("alliances", "[]"), ("vassals", "{}"), ("annexed", "{}"), ("war_losses", "{}"),
                        ("society", "{}"), ("army_march", "{}"), ("nuclear", "{}"), ("experiments", "{}"),
                        ("nuclear_strikes", "[]"), ("war_verdict_history", "{}")):
         db.set_setting(key, empty)
+    try:
+        import civilwars
+        civilwars.clear_labels()                              # подписи повстанцев из старого вайпа не нужны
+    except Exception:
+        log.exception("Не удалось очистить подписи гражданских войн")
     for key in ("blocs", "bloc_apps", "bloc_app_seq"):
         db.delete_setting(key)                                # блоки пересоберутся под текущий год РП
     db.execute("DELETE FROM war_moves")

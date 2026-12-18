@@ -1005,6 +1005,87 @@ def _gradient(w, h, top, bottom):
     return img
 
 
+def _multi_gradient(w, h, stops):
+    """Вертикальный градиент через несколько цветов: объём вместо плоской заливки."""
+    from PIL import Image
+    stops = list(stops)
+    if len(stops) < 2:
+        stops = stops * 2
+    img = Image.new("RGB", (w, h))
+    px = img.load()
+    n = len(stops) - 1
+    for y in range(h):
+        t = y / max(1, h - 1) * n
+        i = min(n - 1, int(t))
+        f = t - i
+        top, bottom = stops[i], stops[i + 1]
+        c = tuple(int(top[k] * (1 - f) + bottom[k] * f) for k in range(3))
+        for x in range(w):
+            px[x, y] = c
+    return img
+
+
+def _radial_glow(size, center, radius, color=(96, 152, 180), strength=30):
+    """Мягкий световой ореол — море перестаёт быть плоским."""
+    from PIL import Image, ImageDraw, ImageFilter
+    overlay = Image.new("RGBA", size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(overlay)
+    cx, cy = center
+    for r, a in ((radius, strength), (radius * 0.62, strength * 1.2), (radius * 0.30, strength * 1.1)):
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(*color, int(a)))
+    return overlay.filter(ImageFilter.GaussianBlur(radius * 0.24))
+
+
+def _ocean_backdrop():
+    """Глубокое многослойное море: градиент + свет из верхнего угла + лёгкая рябь."""
+    from PIL import Image
+    img = _multi_gradient(W, H, (OCEAN_TOP, (11, 29, 47), (7, 20, 36), OCEAN_BOTTOM)).convert("RGBA")
+    img = Image.alpha_composite(img, _radial_glow((W, H), (int(W * 0.20), int(H * 0.04)),
+                                                  max(W, H) * 0.52, (110, 168, 196), 30))
+    try:
+        noise = Image.effect_noise((max(2, W // 6), max(2, H // 6)), 10).convert("RGB").resize((W, H))
+        ripple = Image.merge("RGBA", (*noise.split(), Image.new("L", (W, H), 0).point(lambda v: 9)))
+        img = Image.alpha_composite(img, ripple)
+    except Exception:
+        pass
+    return img
+
+
+def _final_polish(img):
+    """Финальная магия: виньетка, контраст, цвет и киношное зерно."""
+    from PIL import Image, ImageDraw, ImageFilter, ImageEnhance
+    w, h = img.size
+    vign = Image.new("L", (w, h), 0)
+    vd = ImageDraw.Draw(vign)
+    vd.ellipse([-w * 0.16, -h * 0.30, w * 1.16, h * 1.30], fill=255)
+    vign = vign.filter(ImageFilter.GaussianBlur(max(w, h) // 11))
+    dark = Image.new("RGBA", (w, h), (4, 9, 16, 0))
+    dark.putalpha(vign.point(lambda v: int((255 - v) * 0.52)))
+    img = Image.alpha_composite(img, dark)
+    rgb = img.convert("RGB")
+    rgb = ImageEnhance.Contrast(rgb).enhance(1.06)
+    rgb = ImageEnhance.Color(rgb).enhance(1.13)
+    try:
+        noise = Image.effect_noise((max(2, w // 8), max(2, h // 8)), 13).convert("RGB").resize((w, h))
+        grain = Image.merge("RGBA", (*noise.split(), Image.new("L", (w, h), 0).point(lambda v: 8)))
+        rgb = Image.alpha_composite(rgb.convert("RGBA"), grain).convert("RGB")
+    except Exception:
+        pass
+    return rgb
+
+
+def _paste_band(img, box, stops, outline=None, radius=10, width=1):
+    """Стеклянная панель с градиентом вместо плоской заливки."""
+    from PIL import ImageDraw
+    x0, y0, x1, y1 = box
+    band = _multi_gradient(max(1, x1 - x0), max(1, y1 - y0), stops).convert("RGBA")
+    img.paste(band, (x0, y0), band)
+    d = ImageDraw.Draw(img, "RGBA")
+    d.rounded_rectangle([x0, y0, x1, y1], radius=radius,
+                        outline=outline or (66, 92, 108, 200), width=width)
+    return d
+
+
 def _tangent_at(proj, rec, lon, lat):
     """Направление границы в ближайшей точке — линия фронта идёт вдоль неё, а не поперёк."""
     ring = rec.get("main") or []
@@ -1702,7 +1783,7 @@ def _shift_points(pts, dx, dy, px):
 
 def _draw_land(base, proj, bounds, a, b, allies_a, allies_b, owned_a=None, owned_b=None):
     """Рисует воду, контуры стран, фактуру и границы."""
-    from PIL import Image, ImageDraw, ImageFilter
+    from PIL import Image, ImageDraw, ImageFilter, ImageChops
     owned_a = set(owned_a or [a])
     owned_b = set(owned_b or [b])
     Wm, Hm = base.size
@@ -1746,16 +1827,35 @@ def _draw_land(base, proj, bounds, a, b, allies_a, allies_b, owned_a=None, owned
     # фактура рельефа, мягко приглушённая
     noise = Image.effect_noise((max(2, Wm // 5), max(2, Hm // 5)), 26).convert("RGB").resize((Wm, Hm))
     mask = land.getchannel("A")
-    grain = Image.merge("RGBA", (*noise.split(), mask.point(lambda v: int(v * .16))))
+    grain = Image.merge("RGBA", (*noise.split(), mask.point(lambda v: int(v * .12))))
     land = Image.alpha_composite(land, grain)
 
     # прибрежный шельф: море вокруг суши светлеет — карта перестаёт быть плоской
-    from PIL import ImageChops
     shelf_mask = mask.filter(ImageFilter.MaxFilter(17))
     shelf_ring = ImageChops.subtract(shelf_mask, mask)
     shelf = Image.new("RGBA", (Wm, Hm), (22, 78, 108, 0))
     shelf.putalpha(shelf_ring.point(lambda v: int(v * .26)))
     base = Image.alpha_composite(base.convert("RGBA"), shelf)
+
+    # мягкая тень под воюющими странами: суша «приподнимается» над морем
+    clip = Image.new("L", (Wm, Hm), 0)
+    ImageDraw.Draw(clip).rectangle(proj.rect, fill=255)
+    try:
+        shadow = Image.new("RGBA", (Wm, Hm), (0, 0, 0, 0))
+        shd = ImageDraw.Draw(shadow)
+        for rec in visible:
+            if rec["iso"] in owned_a or rec["iso"] in owned_b:
+                for ring in rec["rings"]:
+                    pts = proj.ring(ring)
+                    if len(pts) >= 3:
+                        shd.polygon(pts, fill=(0, 0, 0, 82))
+        shadow = shadow.filter(ImageFilter.GaussianBlur(8))
+        off = Image.new("RGBA", (Wm, Hm), (0, 0, 0, 0))
+        off.paste(shadow, (6, 8))
+        off.putalpha(ImageChops.multiply(off.getchannel("A"), clip))
+        base = Image.alpha_composite(base, off)
+    except Exception:
+        log.debug("Не удалось нарисовать тень участников", exc_info=True)
     land = Image.alpha_composite(land, border)
     # подсветка участников: несколько контуров с прозрачностью
     glow = Image.new("RGBA", (Wm, Hm), (0, 0, 0, 0))
@@ -1770,13 +1870,26 @@ def _draw_land(base, proj, bounds, a, b, allies_a, allies_b, owned_a=None, owned
         for ring in rec["rings"]:
             pts = proj.ring(ring)
             if len(pts) >= 2:
-                for width, alpha in ((13, 22), (7, 50), (3, 200)):
+                for width, alpha in ((14, 24), (7, 52), (3, 205)):
                     gd.line(pts + [pts[0]], fill=(*color, alpha), width=width, joint="curve")
     glow = glow.filter(ImageFilter.GaussianBlur(2))
     land = Image.alpha_composite(land, glow)
-    from PIL import ImageChops
-    clip = Image.new("L", (Wm, Hm), 0)
-    ImageDraw.Draw(clip).rectangle(proj.rect, fill=255)
+    # внутренний световой ореол участников — как блик на поверхности
+    shine = Image.new("RGBA", (Wm, Hm), (0, 0, 0, 0))
+    snd = ImageDraw.Draw(shine)
+    for rec in visible:
+        if rec["iso"] in owned_a:
+            col = A_EDGE
+        elif rec["iso"] in owned_b:
+            col = B_EDGE
+        else:
+            continue
+        for ring in rec["rings"]:
+            pts = proj.ring(ring)
+            if len(pts) >= 3:
+                snd.polygon(pts, fill=(*col, 14))
+    shine.putalpha(ImageChops.multiply(shine.getchannel("A"), land.getchannel("A")))
+    land = Image.alpha_composite(land, shine)
     land.putalpha(ImageChops.multiply(land.getchannel("A"), clip))
     return Image.alpha_composite(base.convert("RGBA"), land), visible
 
@@ -2526,8 +2639,8 @@ def _draw_world_inset(img, a, b, theater="", theater_iso=None, owned_a=None, own
     x0, y0, x1, y1 = MAP[0] + 16, MAP[1] + 16, MAP[0] + 296, MAP[1] + 174
     panel = Image.new("RGBA", img.size, (0, 0, 0, 0))
     pd = ImageDraw.Draw(panel)
-    pd.rounded_rectangle([x0, y0, x1, y1], radius=8, fill=(5, 13, 23, 238),
-                         outline=(92, 126, 139, 230), width=1)
+    pd.rounded_rectangle([x0, y0, x1, y1], radius=8, fill=(0, 0, 0, 0),
+                         outline=(255, 205, 100, 150), width=2)
     inner = (x0 + 7, y0 + 27, x1 - 7, y1 - 7)
     world = _Proj((-180, -58, 180, 78), inner)
     oa = {str(x or "").upper() for x in (owned_a or [a]) if x}
@@ -2559,9 +2672,14 @@ def _draw_world_inset(img, a, b, theater="", theater_iso=None, owned_a=None, own
                     pd.ellipse([tx - r, ty - r, tx + r, ty + r], outline=(255, 214, 120, 230), width=2)
     except Exception:
         pass
+    band_mask = Image.new("L", img.size, 0)
+    ImageDraw.Draw(band_mask).rounded_rectangle([x0, y0, x1, y1], radius=8, fill=255)
+    band = _multi_gradient(x1 - x0, y1 - y0, ((10, 20, 33), (5, 12, 21))).convert("RGBA")
+    band.putalpha(band_mask.crop((x0, y0, x1, y1)))
+    img.paste(band, (x0, y0), band)
     img = Image.alpha_composite(img, panel)
     d = ImageDraw.Draw(img, "RGBA")
-    _text(d, (x0 + 12, y0 + 6), "МИР · СТОРОНЫ И ТЕАТР", _font(12, True), GOLD)
+    _text(d, (x0 + 12, y0 + 6), "МИР · СТОРОНЫ И ТЕАТР", _font(12, True), GOLD, shadow=True)
     _text(d, (x0 + 12, y1 - 20), _short(f"A {_name(a)}  ↔  B {_name(b)}", 44),
           _font(10, True), WHITE)
     tnote = f"театр: {theater}" if theater else ""
@@ -2751,8 +2869,12 @@ def _draw_front(draw, pts, adjacent=True):
     """Светящаяся линия фронта и насечки."""
     if len(pts) < 2:
         return
+    if adjacent:
+        draw.line(pts, fill=(6, 5, 2, 90), width=30, joint="curve")     # глубокая тень под фронтом
+        draw.line(pts, fill=(46, 20, 2, 110), width=20, joint="curve")
     for width, alpha, color in ((22, 25, (255, 155, 65)), (13, 55, (255, 178, 70)),
-                                (7, 100, (255, 204, 100)), (3, 235, (255, 237, 184))):
+                                (7, 100, (255, 204, 100)), (3, 235, (255, 237, 184)),
+                                (1, 255, (255, 252, 224))):
         mix = tuple(int(color[i] * alpha / 255 + 9 * (1 - alpha / 255)) for i in range(3))
         if adjacent:
             draw.line(pts, fill=mix, width=width, joint="curve")
@@ -2767,13 +2889,14 @@ def _draw_front(draw, pts, adjacent=True):
 
 
 def _capital_marker(draw, x, y, color, exact=True):
-    for r, alpha in ((20, 40), (13, 110)):
+    for r, alpha in ((24, 26), (16, 70), (10, 130)):
         draw.ellipse([x - r, y - r, x + r, y + r], outline=(*color, alpha), width=2)
+    draw.ellipse([x - 5, y - 5, x + 5, y + 5], fill=(12, 20, 28, 220))
     if exact:
         draw.polygon([(x, y - 11), (x + 4, y - 3), (x + 12, y), (x + 4, y + 3), (x, y + 11),
-                      (x - 4, y + 3), (x - 12, y), (x - 4, y - 3)], fill=CAP, outline=(90, 68, 20))
+                      (x - 4, y + 3), (x - 12, y), (x - 4, y - 3)], fill=CAP, outline=(255, 236, 170))
     else:
-        draw.ellipse([x - 7, y - 7, x + 7, y + 7], fill=CAP, outline=(90, 68, 20), width=2)
+        draw.ellipse([x - 7, y - 7, x + 7, y + 7], fill=CAP, outline=(255, 236, 170), width=2)
 
 
 def _label(draw, xy, text, font, fg, used, anchor="mm", bg=(6, 13, 23)):
@@ -3118,7 +3241,7 @@ def _build_render(w: dict, era: int = 0, rp_year: int = 0):
     proj = _Proj(bounds, MAP)
     _prepare_partial_geometry((W, H), proj, bounds, resolved, side_ra, side_rb, a, b, ctl)
 
-    img = _gradient(W, H, OCEAN_TOP, OCEAN_BOTTOM).convert("RGBA")
+    img = _ocean_backdrop()
     d = ImageDraw.Draw(img, "RGBA")
     _draw_grid(d, proj, bounds)
     d.rectangle(MAP, outline=(91, 132, 148, 200), width=2)
@@ -3256,8 +3379,10 @@ def _build_render(w: dict, era: int = 0, rp_year: int = 0):
     else:
         lx0, lx1 = MAP[2] - 368, MAP[2] - 18
     ly0, ly1 = MAP[1] + 18, MAP[1] + 355
-    d.rounded_rectangle([lx0, ly0, lx1, ly1], radius=9, fill=(6, 14, 24, 225), outline=(74, 105, 120, 220), width=1)
-    _text(d, (lx0 + 16, ly0 + 11), "ЛЕГЕНДА", _font(16, True), GOLD)
+    d = _paste_band(img, (lx0, ly0, lx1, ly1), ((10, 20, 33), (6, 13, 23), (5, 11, 20)),
+                    outline=(255, 205, 100, 110), radius=10, width=1)
+    _text(d, (lx0 + 16, ly0 + 12), "ЛЕГЕНДА", _font(17, True), GOLD, shadow=True)
+    d.line([(lx0 + 16, ly0 + 40), (lx1 - 16, ly0 + 40)], fill=(*GOLD, 120), width=1)
     front_item = (GOLD, "линия соприкосновения", "граница зон контроля") if map_adjacent else \
         (GOLD, "экспедиционный театр", "стороны и район — во вставке")
     items = [(A_EDGE, f"A · {_short(na, 16)}", "своя территория A"), (B_EDGE, f"B · {_short(nb, 16)}", "своя территория B"),
@@ -3267,39 +3392,49 @@ def _build_render(w: dict, era: int = 0, rp_year: int = 0):
         items.append(((255, 166, 86), "ядерный удар", "эпицентр и осадки"))
     if any(e.get("partial") for e in resolved):
         items.append((A_OCC_FILL, "частичное продвижение", "полоса ≈км от фронта"))
-    yy = ly0 + 40
+    yy = ly0 + 52
     for color, title, sub in items:
         if title == "столица":
             _capital_marker(d, lx0 + 25, yy + 6, color, True)
         elif title == "линия соприкосновения":
+            d.line([(lx0 + 14, yy + 6), (lx0 + 37, yy + 6)], fill=(6, 5, 2, 160), width=7)
             d.line([(lx0 + 14, yy + 6), (lx0 + 37, yy + 6)], fill=GOLD, width=4)
             d.line([(lx0 + 14, yy + 1), (lx0 + 37, yy + 11)], fill=(255, 145, 100), width=1)
         elif title == "оккупировано":
-            d.rectangle([lx0 + 14, yy - 2, lx0 + 37, yy + 14], fill=(*A_OCC_FILL, 255))
+            d.rounded_rectangle([lx0 + 14, yy - 2, lx0 + 37, yy + 14], radius=3, fill=(*A_OCC_FILL, 255),
+                                outline=(*A_EDGE, 150), width=1)
             for off in range(lx0 + 12, lx0 + 40, 6):
                 d.line([(off, yy + 15), (off + 10, yy - 3)], fill=(5, 13, 20, 220), width=2)
         elif title == "бои":
             for r, c in ((10, (255, 120, 62, 80)), (5, (255, 220, 130, 240))):
                 d.ellipse([lx0 + 25 - r, yy + 6 - r, lx0 + 25 + r, yy + 6 + r], fill=c)
         elif title == "частичное продвижение":
-            d.rectangle([lx0 + 14, yy - 2, lx0 + 37, yy + 14], fill=(*A_OCC_FILL, 255))
+            d.rounded_rectangle([lx0 + 14, yy - 2, lx0 + 37, yy + 14], radius=3, fill=(*A_OCC_FILL, 255),
+                                outline=(*A_EDGE, 150), width=1)
             for off in range(lx0 + 12, lx0 + 40, 6):
                 d.line([(off, yy + 15), (off + 8, yy - 3)], fill=(5, 13, 20, 220), width=2)
         else:
-            d.rectangle([lx0 + 14, yy - 2, lx0 + 37, yy + 14], fill=color)
+            d.rounded_rectangle([lx0 + 14, yy - 2, lx0 + 37, yy + 14], radius=4, fill=(*color, 255),
+                                outline=(230, 240, 245, 110), width=1)
         _text(d, (lx0 + 50, yy - 2), title, _font(14, True), WHITE)
         _text(d, (lx0 + 50, yy + 15), sub, _font(12), MUTED)
         yy += 37
 
-    # шапка
-    d.rectangle([0, 0, W, 142], fill=(4, 11, 21, 248))
-    d.rectangle([0, 140, W, 144], fill=(*GOLD, 190))
-    d.rectangle([0, 0, 10, 142], fill=(*A_EDGE, 230))
-    d.rectangle([W - 10, 0, W, 142], fill=(*B_EDGE, 230))
-    _text(d, (52, 21), "ВОЕННАЯ КАРТА", _font(42, True), WHITE, shadow=True)
-    _text(d, (52, 76), _fit_text(d, f"{na}  ↔  {nb}", _font(29, True), 760), _font(29, True), GOLD, shadow=True)
+    # шапка: градиентное знамя с эмблемой скрещённых клинков
+    d.rectangle([0, 0, W, 144], fill=(4, 11, 21, 255))
+    d = _paste_band(img, (0, 0, W, 144), ((12, 24, 40), (16, 34, 54), (8, 17, 29)),
+                    outline=(255, 205, 100, 90), radius=0, width=1)
+    d.rectangle([0, 140, W, 144], fill=(*GOLD, 195))
+    d.rectangle([0, 0, 10, 142], fill=(*A_EDGE, 235))
+    d.rectangle([W - 10, 0, W, 142], fill=(*B_EDGE, 235))
+    ex, ey = 38, 38
+    d.line([(ex - 13, ey + 11), (ex + 13, ey - 11)], fill=(255, 213, 120), width=5)
+    d.line([(ex - 13, ey - 11), (ex + 13, ey + 11)], fill=(228, 236, 242), width=5)
+    d.ellipse([ex - 5, ey - 5, ex + 5, ey + 5], fill=(255, 238, 176), outline=(90, 68, 20))
+    _text(d, (66, 21), "ВОЕННАЯ КАРТА", _font(42, True), WHITE, shadow=True)
+    _text(d, (66, 76), _fit_text(d, f"{na}  ↔  {nb}", _font(29, True), 740), _font(29, True), GOLD, shadow=True)
     mode_note = " · ЭКСПЕДИЦИОННЫЙ ТЕАТР" if is_far else ""
-    _text(d, (54, 119), f"ТЕАТР: {_short(theater_name, 28)}{mode_note} · ХОД {w.get('turn') or 0} · "
+    _text(d, (68, 119), f"ТЕАТР: {_short(theater_name, 28)}{mode_note} · ХОД {w.get('turn') or 0} · "
                        f"области и населённые пункты", _font(16), MUTED)
     try:
         fnum = json.loads(w.get("fnum") or "{}")
@@ -3308,9 +3443,11 @@ def _build_render(w: dict, era: int = 0, rp_year: int = 0):
     chip_x = W - 510
     for label, value, color in (("A · силы", _fmt_int(fnum.get("A")), A_EDGE),
                                  ("B · силы", _fmt_int(fnum.get("B")), B_EDGE)):
-        d.rounded_rectangle([chip_x, 24, chip_x + 220, 65], radius=8, fill=(10, 21, 33, 240), outline=(*color, 200), width=2)
-        _text(d, (chip_x + 12, 31), label, _font(13, True), color)
-        _text(d, (chip_x + 12, 48), value, _font(17, True), WHITE)
+        d.rounded_rectangle([chip_x, 24, chip_x + 220, 65], radius=9, fill=(10, 21, 33, 242),
+                            outline=(*color, 205), width=2)
+        d.rounded_rectangle([chip_x + 2, 24, chip_x + 5, 65], radius=2, fill=(*color, 170))
+        _text(d, (chip_x + 16, 31), label, _font(13, True), color)
+        _text(d, (chip_x + 16, 48), value, _font(17, True), WHITE)
         chip_x += 236
     source_note = (f"ГРАНИЦЫ · {era} ГОД · HISTORICAL-BASEMAPS" if era else
                    "NATURAL EARTH · ГРАНИЦЫ · ADMIN-1 · PLACES")
@@ -3364,7 +3501,7 @@ def _build_render(w: dict, era: int = 0, rp_year: int = 0):
           _font(12), (103, 132, 145), anchor="rs")
 
     out = io.BytesIO()
-    img.convert("RGB").save(out, format="PNG")
+    _final_polish(img).save(out, format="PNG")
     lines = [f"🗺 <b>Карта войны · {esc(na)} ↔ {esc(nb)}</b>",
              f"🔁 Ход: <b>{w.get('turn') or 0}</b> · 🎯 <b>Театр:</b> {esc(_short(theater_name, 28))}"
              f"{' · экспедиционный' if is_far else ''}"]
@@ -3395,11 +3532,13 @@ def _build_render(w: dict, era: int = 0, rp_year: int = 0):
 
 def _panel(draw, box, title, lines, accent=GOLD):
     x0, y0, x1, y1 = box
-    draw.rounded_rectangle([x0, y0, x1, y1], radius=10, fill=(8, 17, 29, 238),
-                           outline=(42, 69, 86, 230), width=1)
+    draw.rounded_rectangle([x0, y0, x1, y1], radius=12, fill=(8, 17, 29, 242),
+                           outline=(54, 82, 100, 200), width=1)
+    draw.rounded_rectangle([x0 + 2, y0 + 2, x1 - 2, y0 + 11], radius=5, fill=(*accent, 42))
     draw.rectangle([x0, y0, x0 + 4, y1], fill=accent)
-    _text(draw, (x0 + 18, y0 + 12), title, _font(18, True), accent)
-    yy = y0 + 42
+    _text(draw, (x0 + 18, y0 + 12), title, _font(18, True), accent, shadow=True)
+    draw.line([(x0 + 18, y0 + 42), (x1 - 18, y0 + 42)], fill=(*accent, 90), width=1)
+    yy = y0 + 54
     for line, font, color in lines:
         _text(draw, (x0 + 18, yy), _fit_text(draw, line, font, x1 - x0 - 36), font, color)
         yy += 25
@@ -3454,10 +3593,13 @@ def _scale(draw, proj, bounds):
     nice = 100 if raw <= 100 else 250 if raw <= 250 else 500 if raw <= 500 else 1000 if raw <= 1000 else 2000
     length = int(nice / max(1e-6, km_per_px))
     x, y = x1 - length - 34, y1 - 26
-    draw.line([(x, y), (x + length, y)], fill=WHITE, width=3)
-    draw.line([(x, y - 5), (x, y + 5)], fill=WHITE, width=3)
-    draw.line([(x + length, y - 5), (x + length, y + 5)], fill=WHITE, width=3)
-    _text(draw, (x + length / 2, y - 9), f"{nice} км", _font(14, True), WHITE, anchor="mm", shadow=True)
+    draw.rounded_rectangle([x - 18, y - 28, x + length + 18, y + 24], radius=9,
+                           fill=(7, 15, 26, 215), outline=(120, 150, 165, 130), width=1)
+    draw.line([(x, y - 1), (x + length, y - 1)], fill=(6, 12, 20, 220), width=5)
+    draw.line([(x, y), (x + length, y)], fill=(255, 213, 120), width=3)
+    draw.line([(x, y - 6), (x, y + 6)], fill=(255, 213, 120), width=3)
+    draw.line([(x + length, y - 6), (x + length, y + 6)], fill=(255, 213, 120), width=3)
+    _text(draw, (x + length / 2, y - 14), f"{nice} км", _font(14, True), WHITE, anchor="mm", shadow=True)
 
 
 def _fmt_int(v):
@@ -3485,10 +3627,16 @@ def _fake_rec(iso):
 
 
 def _compass(draw, x, y):
-    draw.ellipse([x - 32, y - 32, x + 32, y + 32], fill=(7, 16, 28, 220), outline=(184, 207, 220, 180), width=2)
-    draw.polygon([(x, y - 25), (x - 8, y + 4), (x, y), (x + 8, y + 4)], fill=(255, 211, 116))
-    draw.polygon([(x, y + 25), (x - 8, y - 4), (x, y), (x + 8, y - 4)], fill=(111, 137, 151))
-    _text(draw, (x, y - 48), "С", _font(18, True), WHITE, anchor="mm")
+    draw.ellipse([x - 36, y - 36, x + 36, y + 36], fill=(7, 16, 28, 235),
+                 outline=(255, 205, 100, 190), width=2)
+    draw.ellipse([x - 29, y - 29, x + 29, y + 29], outline=(190, 212, 224, 90), width=1)
+    draw.line([(x - 33, y), (x - 15, y)], fill=(212, 228, 235, 150), width=1)
+    draw.line([(x + 15, y), (x + 33, y)], fill=(212, 228, 235, 150), width=1)
+    draw.line([(x, y - 33), (x, y - 15)], fill=(212, 228, 235, 150), width=1)
+    draw.line([(x, y + 15), (x, y + 33)], fill=(212, 228, 235, 150), width=1)
+    draw.polygon([(x, y - 27), (x - 9, y + 5), (x, y), (x + 9, y + 5)], fill=(255, 211, 116))
+    draw.polygon([(x, y + 27), (x - 9, y - 5), (x, y), (x + 9, y - 5)], fill=(111, 137, 151))
+    _text(draw, (x, y - 46), "С", _font(18, True), GOLD, anchor="mm")
 
 
 

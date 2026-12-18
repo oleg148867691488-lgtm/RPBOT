@@ -621,6 +621,25 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await resolution_from_text(update, context, text)
         return
 
+    pcw = context.user_data.get("pending_cwar_start")         # (chat_id, время): админ создаёт гражданскую войну
+    if (isinstance(pcw, tuple) and len(pcw) >= 2 and pcw[0] == msg.chat.id
+            and time.time() - float(pcw[1]) < 600 and not text.startswith(("#", "/"))):
+        context.user_data.pop("pending_cwar_start", None)
+        if not is_staff(msg.from_user.id):
+            await safe_reply(msg, "❌ Начать гражданскую войну может только админ/владелец.")
+            return
+        from civilwars import start_from_text
+        await start_from_text(update, context, text)
+        return
+
+    pcs = context.user_data.get("pending_cwar_support")       # словарь: количество после кнопки «Поддержать»
+    if (isinstance(pcs, dict) and pcs.get("chat_id") == msg.chat.id
+            and time.time() - float(pcs.get("ts") or 0) < 600 and not text.startswith(("#", "/"))):
+        context.user_data.pop("pending_cwar_support", None)
+        from civilwars import support_from_pending
+        await support_from_pending(update, context, pcs, text)
+        return
+
     pd = context.user_data.get("peace_demand")                # (offer_id, время): требования к миру
     if pd and time.time() - pd[1] < 600 and not text.startswith("#"):
         context.user_data.pop("peace_demand", None)

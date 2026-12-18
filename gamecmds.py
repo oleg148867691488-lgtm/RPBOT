@@ -503,7 +503,17 @@ async def peace_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def wars_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     w = world.wars()
-    text = ("⚔️ <b>ВОЙНЫ</b>\n\n" + "\n".join(f"• {esc(ISO_RU.get(a, a))} ↔ {esc(ISO_RU.get(b, b))}" for a, b in w)
+
+    def _nm(iso):
+        try:
+            import civilwars
+            if civilwars.is_rebel(iso):
+                return civilwars.side_name(iso)
+        except Exception:
+            pass
+        return ISO_RU.get(iso, iso)
+
+    text = ("⚔️ <b>ВОЙНЫ</b>\n\n" + "\n".join(f"• {esc(_nm(a))} ↔ {esc(_nm(b))}" for a, b in w)
             if w else "🕊 Сейчас никто ни с кем не воюет.")
     await safe_reply(update.effective_message, text)
 

@@ -1,8 +1,8 @@
 """
 CONFIG.PY — настройки РП-бота.
 Все секреты берутся ТОЛЬКО из переменных окружения (см. .env.example).
-Имена переменных окружения те же, что были раньше (BOT_TOKEN, GROQ_KEY_1..3,
-TURSO_URL, TURSO_KEY, OLLAMA_KEY, GEMINI_KEY, ...).
+Имена переменных окружения те же, что были раньше (BOT_TOKEN, GEMINI_KEY/GEMINI_KEYS — основной ИИ,
+GROQ_KEY_1..3 — только аварийный запас, TURSO_URL, TURSO_KEY, OLLAMA_KEY, ...).
 Роли: разработчик закреплён в коде (7184396483), владельцы и админы назначаются
 вручную в боте (/owner, /addadmin) и хранятся в БД — ID в окружении не нужны.
 """
@@ -102,10 +102,28 @@ MODELS = {
     "summary": _csv("MODELS_SUMMARY", ["openai/gpt-oss-20b"]),
 }
 
-# === GEMINI (запасной вариант) ===
-GEMINI_KEY = os.getenv("GEMINI_KEY")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")  # gemini-2.0-flash отключён Google
+# === GEMINI (основной провайдер) ===
+# Лучшая доступная модель Gemini — Gemini 4 Hydrogen; быстрая — Gemini 3.8 Flash.
+# Цепочки по ролям перечислены ниже: сначала лучшая модель, затем быстрая, затем резерв.
+GEMINI_BEST_MODEL = (os.getenv("GEMINI_BEST_MODEL", "gemini-4-hydrogen").strip() or "gemini-4-hydrogen")
+GEMINI_FAST_MODEL = (os.getenv("GEMINI_FAST_MODEL", "gemini-3.8-flash").strip() or "gemini-3.8-flash")
+GEMINI_FALLBACK_MODEL = (os.getenv("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", GEMINI_BEST_MODEL)
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+GEMINI_KEY = os.getenv("GEMINI_KEY")
+# Несколько ключей Gemini: GEMINI_KEY, GEMINI_KEY_1..3 или список GEMINI_KEYS через запятую.
+_GEMINI_KEYS = []
+for _gk in (GEMINI_KEY, os.getenv("GEMINI_KEY_1"), os.getenv("GEMINI_KEY_2"), os.getenv("GEMINI_KEY_3")):
+    _gk = (_gk or "").strip()
+    if _gk and _gk not in _GEMINI_KEYS:
+        _GEMINI_KEYS.append(_gk)
+for _gk in (os.getenv("GEMINI_KEYS", "") or "").split(","):
+    _gk = _gk.strip()
+    if _gk and _gk not in _GEMINI_KEYS:
+        _GEMINI_KEYS.append(_gk)
+GEMINI_KEYS = _GEMINI_KEYS
+if not GEMINI_KEY and GEMINI_KEYS:
+    GEMINI_KEY = GEMINI_KEYS[0]
 # Отдельный ключ и быстрая бесплатная модель Gemini только для автоновостей.
 # Поддерживаются имена: GEMINI_AUTONEWS_KEY, GEMINI_AUTONEWS_KEY_1/2, AUTONEWS_GEMINI_KEY, GEMINI_NEWS_KEY, GEMINI_KEY_AUTONEWS.
 _GEMINI_AUTONEWS_KEYS = []
@@ -117,24 +135,35 @@ for _gname in ("GEMINI_AUTONEWS_KEY", "GEMINI_AUTONEWS_KEY_1", "GEMINI_AUTONEWS_
             _GEMINI_AUTONEWS_KEYS.append(_gk)
 GEMINI_AUTONEWS_KEYS = _GEMINI_AUTONEWS_KEYS
 GEMINI_AUTONEWS_KEY = GEMINI_AUTONEWS_KEYS[0] if GEMINI_AUTONEWS_KEYS else None
-# Основная модель автоновостей — как у Gemini в проекте (по умолчанию быстрая gemini-3.8-flash);
-# можно задать свою через GEMINI_AUTONEWS_MODEL, запасные — через GEMINI_AUTONEWS_MODELS (через запятую).
-GEMINI_AUTONEWS_MODEL = (os.getenv("GEMINI_AUTONEWS_MODEL", "").strip() or GEMINI_MODEL)
-GEMINI_AUTONEWS_FALLBACK_MODEL = os.getenv("GEMINI_AUTONEWS_FALLBACK_MODEL", "gemini-2.5-flash").strip()
+# Основная модель автоновостей — быстрая (gemini-3.8-flash); можно переопределить через
+# GEMINI_AUTONEWS_MODEL, запасные — через GEMINI_AUTONEWS_MODELS (через запятую).
+GEMINI_AUTONEWS_MODEL = (os.getenv("GEMINI_AUTONEWS_MODEL", "").strip() or GEMINI_FAST_MODEL)
+GEMINI_AUTONEWS_FALLBACK_MODEL = (os.getenv("GEMINI_AUTONEWS_FALLBACK_MODEL", "").strip() or GEMINI_FALLBACK_MODEL)
 GEMINI_AUTONEWS_MODELS = list(dict.fromkeys(
     m.strip() for m in _csv("GEMINI_AUTONEWS_MODELS", [
         GEMINI_AUTONEWS_MODEL, GEMINI_AUTONEWS_FALLBACK_MODEL,
-        "gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite",
+        GEMINI_FAST_MODEL, GEMINI_FALLBACK_MODEL, "gemini-2.5-flash-lite",
     ]) if m.strip()
 ))
-# Отдельный ключ и модель только для вердиктов по войнам (Gemini 4 Hydrogen). Нет GEMINI_WAR_KEY — войны идут по обычной цепочке.
+# Отдельный ключ для вердиктов по войнам (если задан — используется первым; иначе берутся обычные GEMINI_KEYS).
 # Ключи для войн: GEMINI_WAR_KEY, GEMINI_WAR_KEY_2, GEMINI_WAR_KEY_3 (или несколько через запятую). Первый основной, остальные — резерв.
 GEMINI_WAR_KEYS = [k.strip() for v in (os.getenv("GEMINI_WAR_KEY", ""), os.getenv("GEMINI_WAR_KEY_2", ""), os.getenv("GEMINI_WAR_KEY_3", ""))
                    for k in v.split(",") if k.strip()]
 GEMINI_WAR_KEY = GEMINI_WAR_KEYS[0] if GEMINI_WAR_KEYS else None
-GEMINI_WAR_MODEL = os.getenv("GEMINI_WAR_MODEL", "gemini-4-hydrogen")
+GEMINI_WAR_MODEL = (os.getenv("GEMINI_WAR_MODEL", "").strip() or GEMINI_BEST_MODEL)
 GEMINI_WAR_TIMEOUT = _float("GEMINI_WAR_TIMEOUT", 60.0)   # максимум на один запрос военной Gemini (общий лимит ниже)
 GEMINI_WAR_THINKING = os.getenv("GEMINI_WAR_THINKING", "")   # low | medium | high | xhigh; пусто — по умолчанию модели
+# Цепочки моделей Gemini по ролям: лучшая модель -> быстрая -> резерв.
+GEMINI_MODEL_CHAINS = {
+    "main": _csv("GEMINI_MODELS_MAIN", [GEMINI_BEST_MODEL, GEMINI_MODEL, GEMINI_FAST_MODEL, GEMINI_FALLBACK_MODEL]),
+    "verdict": _csv("GEMINI_MODELS_VERDICT", [GEMINI_BEST_MODEL, GEMINI_MODEL, GEMINI_FAST_MODEL, GEMINI_FALLBACK_MODEL]),
+    "summary": _csv("GEMINI_MODELS_SUMMARY", [GEMINI_FAST_MODEL, GEMINI_FALLBACK_MODEL, GEMINI_BEST_MODEL]),
+    "war": _csv("GEMINI_MODELS_WAR", [GEMINI_WAR_MODEL, GEMINI_BEST_MODEL, GEMINI_FAST_MODEL, GEMINI_FALLBACK_MODEL]),
+}
+for _role_key in list(GEMINI_MODEL_CHAINS):
+    GEMINI_MODEL_CHAINS[_role_key] = list(dict.fromkeys(
+        str(m or "").strip() for m in GEMINI_MODEL_CHAINS[_role_key] if str(m or "").strip()
+    ))
 # Вердикт по войне не должен ждать нейросеть минутами: общий дедлайн и фора военной модели до запуска запасной цепочки.
 WAR_LLM_TIMEOUT = max(20.0, min(120.0, _float("WAR_LLM_TIMEOUT", 90.0)))   # максимум ожидания ответа ИИ на вердикт войны (сек)
 WAR_FAST_GRACE = max(0.0, min(30.0, _float("WAR_FAST_GRACE", 10.0)))     # сколько ждать военную Gemini, прежде чем подключить быструю запасную
