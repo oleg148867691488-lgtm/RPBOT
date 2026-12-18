@@ -23,6 +23,7 @@ log = logging.getLogger(__name__)
 
 EFFECT_LABELS = {"stability": "стабильность", "tension": "напряжение",
                  "sec": "защита", "migration": "миграция"}
+IDEO_PAGE = 12          # идеологий на страницу (всего их много — листаем кнопками)
 
 
 def _name(iso: str) -> str:
@@ -118,15 +119,22 @@ async def home_view(iso: str):
     return "\n".join(lines), M(rows)
 
 
-async def ideology_view(iso: str):
-    """Выбор идеологии кнопками."""
+async def ideology_view(iso: str, page: int = 0):
+    """Выбор идеологии кнопками (список разбит на страницы — идеологий много)."""
     if not society.profile_editable(iso):
         return "⚠️ Идеология доступна только для государств.", M([[B("⬅️ Назад", callback_data="soc:home")]])
     opts = society.ideology_options(iso)
     current = str(society.profile_fields(iso).get("ideology") or "").strip()
+    pages = max(1, (len(opts) + IDEO_PAGE - 1) // IDEO_PAGE)
+    try:
+        page = max(0, min(pages - 1, int(page or 0)))
+    except (TypeError, ValueError):
+        page = 0
+    start, end = page * IDEO_PAGE, min(len(opts), (page + 1) * IDEO_PAGE)
     lines = [f"🏛 <b>ИДЕОЛОГИЯ · {esc(_name(iso))}</b>", "",
              f"Сейчас: <b>{esc(current or '—')}</b>", "",
-             "Выбери идеологию кнопкой — она сразу сохранится в карточке страны.", ""]
+             "Выбери идеологию кнопкой — она сразу сохранится в карточке страны.",
+             f"<i>Страница {page + 1}/{pages} · всего идеологий: {len(opts)}</i>", ""]
     ch = society.ideology_change_info(iso)
     if ch and float(ch.get("unrest") or 0) > 0:
         lines += [f"⚠️ <b>Волнения:</b> {float(ch.get('unrest') or 0):.0f}/100 после смены идеологии "
@@ -134,11 +142,19 @@ async def ideology_view(iso: str):
                   "   <i>Резкая смена идеологии даёт большой удар по стабильности; если не подавлять волнения "
                   "(<code>/action</code>, военное положение, цензура), может начаться восстание.</i>", ""]
     btns = []
-    for idx, (name, desc) in enumerate(opts):
+    for idx in range(start, end):
+        name, desc = opts[idx]
         mark = "✅ " if name == current else ""
         lines.append(f"{mark}<b>{esc(name)}</b> — <i>{esc(desc)}</i>")
         btns.append(B(f"{mark}{name}", callback_data=f"soc:ideoset:{idx}"))
     rows = [btns[i:i + 2] for i in range(0, len(btns), 2)]
+    nav = []
+    if page > 0:
+        nav.append(B("⬅️ Назад", callback_data=f"soc:videopage:{page - 1}"))
+    if page < pages - 1:
+        nav.append(B("Вперёд ➡️", callback_data=f"soc:videopage:{page + 1}"))
+    if nav:
+        rows.append(nav)
     rows.append([B("⬅️ К политике", callback_data="soc:home"), B("🏠 Моя страна", callback_data="ui:mc")])
     return "\n".join(lines), M(rows)
 
@@ -176,13 +192,19 @@ async def callback(update, context):
         if action == "home":
             text, markup = await home_view(iso)
         elif action == "ideo":
-            text, markup = await ideology_view(iso)
+            pg = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+            text, markup = await ideology_view(iso, pg)
+        elif action == "videopage":
+            pg = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+            text, markup = await ideology_view(iso, pg)
         elif action == "ideoset":
             opts = society.ideology_options(iso)
             idx = int(parts[2]) if len(parts) > 2 and parts[2].lstrip("-").isdigit() else -1
             if 0 <= idx < len(opts):
                 await db.arun(society.set_ideology, iso, opts[idx][0])
-            text, markup = await ideology_view(iso)
+                text, markup = await ideology_view(iso, idx // IDEO_PAGE)
+            else:
+                text, markup = await ideology_view(iso, 0)
         elif action == "sp":
             key = parts[2] if len(parts) > 2 else ""
             try:

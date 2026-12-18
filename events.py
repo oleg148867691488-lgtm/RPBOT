@@ -421,6 +421,13 @@ async def build_context(iso: str, big: bool = False, year=None) -> str:
     matched = match_tags(names, _name(iso).lower())
     facts = await db.arun(db.get_recent_facts, matched, 20 if big else 8, False, year) if matched else []
     lines += [f"- {t}" for t in fit_texts([f["text"] for f in facts], 2600 if big else 1400, 240)]
+    if matched:
+        vtags = list(dict.fromkeys(matched + [f"игрок_{t}" for t in matched]))
+        vrows = [v for v in await db.arun(db.get_recent_facts, vtags, 5 if big else 3, True, year)
+                 if not str(v.get("text") or "").startswith("[ОТВЕТ НА УЛЬТИМАТУМ")]
+        if vrows:
+            lines.append("Решения ГМ (прошлые вердикты):")
+            lines += [f"- {t}" for t in fit_texts([v["text"] for v in vrows], 900 if big else 500, 300)]
     wf = await db.arun(db.get_world_facts, 5, year)
     if wf:
         lines.append("Недавние мировые события:")

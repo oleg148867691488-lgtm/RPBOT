@@ -6,7 +6,9 @@ Groq (только аварийный запас) и веб-поиску Ollama.
 - Вырезаются блоки <think>…</think> (Qwen3 отдаёт «рассуждения» прямо в ответе).
 - Несуществующая модель (404/400) запоминается на 30 минут и пропускается,
   а не опрашивается 3 раза подряд по всем ключам при каждом сообщении.
-- При лимите (429) сразу берётся следующий ключ, потом следующая модель.
+- При ошибке квоты (429 / RESOURCE_EXHAUSTED / quota) ключ помечается на минуту,
+  а когда живых ключей Gemini не осталось — бот сразу переключается на Groq
+  (и в обычных ролях, и в вердиктах по войнам), не тратя время на перебор моделей.
 - Общий httpx-клиент, внятные логи вместо print.
 """
 
@@ -115,6 +117,17 @@ async def _groq_post(headers: dict, payload: dict):
 
 _gemini_dead: dict = {}
 _key_cool: dict = {}       # ключ -> до какого времени не трогаем (лимит или перегрузка)   # модель -> до какого времени пропускаем (после 404)
+_quota_keys: dict = {}     # ключ -> до какого времени квота Gemini исчерпана (429/RESOURCE_EXHAUSTED) — сразу идём в Groq
+GEMINI_QUOTA_COOL = 60.0   # сколько секунд не дёргать ключ после ошибки квоты
+
+
+def _gemini_quota_exhausted(keys=None) -> bool:
+    """True, если у Gemini не осталось живых ключей (все остывают/исчерпали квоту) или ключей нет вовсе."""
+    key_list = [k for k in (keys if keys is not None else _gemini_keys_for("")) if k]
+    if not key_list:
+        return True
+    now = time.time()
+    return all(_key_cool.get(k, 0) > now for k in key_list)
 
 
 def _retry_wait(resp, attempt: int) -> float:
@@ -128,12 +141,18 @@ def _retry_wait(resp, attempt: int) -> float:
 
 
 async def call_gemini(messages: list, temperature: float = 0.3, key: str = None, model: str = None, thinking: str = "",
-                      timeout: float = None, attempts: int = 2):
+                      timeout: float = None, attempts: int = 2, state: dict = None):
     """Gemini (по умолчанию GEMINI_KEY / GEMINI_MODEL) или заданные key/model.
-    timeout — сколько секунд ждать ответ (модели с «раздумьями» отвечают долго); attempts — число попыток при перегрузке (503/500/429)."""
+    timeout — сколько секунд ждать ответ (модели с «раздумьями» отвечают долго); attempts — число попыток при перегрузке (503/500/429).
+    При ошибке квоты (429/RESOURCE_EXHAUSTED) ключ помечается на GEMINI_QUOTA_COOL секунд, а в state["quota"] ставится True —
+    вызывающий код сразу переключается на Groq, не тратя время на повторы."""
     keys = getattr(C, "GEMINI_KEYS", None) or []
     key = key or getattr(C, "GEMINI_KEY", None) or (keys[0] if keys else None)
     model = model or getattr(C, "GEMINI_MODEL", None) or getattr(C, "GEMINI_BEST_MODEL", "gemini-4-hydrogen")
+    if _quota_keys.get(key, 0) > time.time():
+        if state is not None:
+            state["quota"] = True
+        return None
     if not key or _gemini_dead.get(model, 0) > time.time():
         return None
     system_prompt, contents = "", []
@@ -179,6 +198,16 @@ async def call_gemini(messages: list, temperature: float = 0.3, key: str = None,
             _gemini_dead[model] = time.time() + 1800
             log.error("Gemini: модель %s недоступна. Задай актуальную в GEMINI_MODEL / GEMINI_WAR_MODEL.", model)
             return None
+        body_low = (resp.text or "").lower()
+        if resp.status_code == 429 or (resp.status_code in (400, 403) and
+                                       ("resource_exhausted" in body_low or "quota" in body_low
+                                        or "rate limit" in body_low)):
+            _quota_keys[key] = time.time() + GEMINI_QUOTA_COOL
+            _key_cool[key] = time.time() + GEMINI_QUOTA_COOL
+            if state is not None:
+                state["quota"] = True
+            log.warning("Gemini (%s) квота исчерпана (%s) — переключаюсь на Groq", model, resp.status_code)
+            return None
         if resp.status_code in (429, 500, 502, 503, 504) and attempt == attempts:
             _key_cool[key] = time.time() + 60
         if resp.status_code in (429, 500, 502, 503, 504) and attempt < attempts:
@@ -210,21 +239,29 @@ async def _gemini_role_call(role: str, messages: list, temperature: float = 0.3,
     key_list = [k for k in (keys if keys is not None else _gemini_keys_for(role)) if k]
     if not key_list:
         return None
+    if _gemini_quota_exhausted(key_list):
+        return None                                          # все ключи на квоте/лимите — сразу Groq
     chain = list(models if models is not None else
                  ((getattr(C, "GEMINI_MODEL_CHAINS", {}) or {}).get(role) or [getattr(C, "GEMINI_MODEL", "gemini-4-hydrogen")]))
     chain = [str(m or "").strip() for m in chain if str(m or "").strip()]
     for model in chain:
         if _gemini_dead.get(model, 0) > time.time():
             continue
-        for key in key_list:
+        live_keys = [k for k in key_list if _key_cool.get(k, 0) <= time.time()]
+        if not live_keys:
+            return None                                      # квота/лимит на всех ключах — не тратим время, уходим на Groq
+        for key in live_keys:
             if _key_cool.get(key, 0) > time.time():
                 continue
+            st = {}
             res = await call_gemini(messages, temperature, key=key, model=model, thinking=thinking,
-                                    timeout=timeout, attempts=1)
+                                    timeout=timeout, attempts=1, state=st)
             if res:
                 return res
             if _gemini_dead.get(model, 0) > time.time():
                 break                                        # модели нет — нет смысла перебирать ключи
+            if st.get("quota"):
+                log.info("Gemini (%s): квота ключа исчерпана — переключаюсь на резерв/Groq", model)
     return None
 
 
@@ -295,32 +332,48 @@ async def _ask_war(messages: list, temperature: float):
                 war_tasks.append(t)
         tasks.extend(war_tasks)
         war_pending = set(war_tasks)
+        quota_hit = False
         if war_tasks:
             grace = max(0.0, min(float(C.WAR_FAST_GRACE), total))
             result, pending = await _wait_war_result(war_tasks, min(deadline, loop.time() + grace))
             if result:
                 return result
             war_pending = pending
-            log.info("Война: Gemini %s — подключаю быструю запасную цепочку",
-                     "ещё думает" if war_pending else "не ответила")
+            quota_hit = _gemini_quota_exhausted(all_keys)
+            log.info("Война: Gemini %s — подключаю быструю запасную цепочку%s",
+                     "ещё думает" if war_pending else "не ответила",
+                     " (квота исчерпана — сразу Groq)" if quota_hit else "")
         fallback = []
+        groq_task = None
         models_tail = [m for m in chain[1:] if m] or [getattr(C, "GEMINI_FAST_MODEL", "gemini-3.8-flash")]
+        now = time.time()
+        tail_keys = [k for k in _gemini_keys_for("war") if _key_cool.get(k, 0) <= now]
         left = max(1.0, deadline - loop.time())
-        if active_keys and any(_gemini_dead.get(m, 0) <= now for m in models_tail):
+        if tail_keys and any(_gemini_dead.get(m, 0) <= now for m in models_tail):
             t = asyncio.create_task(_gemini_role_call(
-                "war", messages, temperature, models=models_tail, keys=active_keys,
+                "war", messages, temperature, models=models_tail, keys=tail_keys,
                 timeout=max(1.0, min(float(C.GEMINI_WAR_TIMEOUT), left)),
             ))
             fallback.append(t)
             tasks.append(t)
-        # Groq — только если Gemini для войны вообще недоступен (нет ключей/все модели мертвы).
-        if not fallback and not war_pending and getattr(C, "GROQ_KEYS", None):
-            t = asyncio.create_task(call_groq("verdict", messages, temperature))
-            fallback.append(t)
-            tasks.append(t)
+        # Groq: при ошибке квоты Gemini — сразу, иначе только если Gemini для войны вообще недоступен.
+        if getattr(C, "GROQ_KEYS", None) and (quota_hit or (not fallback and not war_pending)):
+            groq_task = asyncio.create_task(call_groq("verdict", messages, temperature))
+            fallback.append(groq_task)
+            tasks.append(groq_task)
         if not fallback and not war_pending:
             return None
         result, _pending = await _wait_war_result(list(war_pending) + fallback, deadline)
+        if result:
+            return result
+        # Если квота добила и запасную цепочку, а Groq ещё не запускали — пробуем его в остатке времени.
+        if groq_task is None and getattr(C, "GROQ_KEYS", None) and _gemini_quota_exhausted(_gemini_keys_for("war")):
+            left = deadline - loop.time()
+            if left > 1.0:
+                try:
+                    return await asyncio.wait_for(call_groq("verdict", messages, temperature), timeout=left)
+                except Exception:
+                    return None
         return result
     finally:
         await _stop_tasks(tasks)
@@ -336,7 +389,8 @@ async def ask(role: str, messages: list, temperature: float = 0.3):
     if result:
         return result
     if getattr(C, "GROQ_KEYS", None):
-        log.info("Gemini не ответил (роль %s), пробую Groq", role)
+        why = "квота Gemini исчерпана" if _gemini_quota_exhausted(_gemini_keys_for(role)) else "Gemini не ответил"
+        log.info("%s (роль %s), пробую Groq", why, role)
         return await call_groq(role, messages, temperature)
     return None
 

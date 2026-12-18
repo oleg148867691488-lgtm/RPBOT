@@ -347,6 +347,24 @@ def get_recent_facts(tags: list, limit: int = 12, verdicts: bool = False, year=N
     return execute(sql, tuple(params))
 
 
+def get_user_recent_verdicts(author_id: int, limit: int = 5, year=None) -> list:
+    """Последние вердикты конкретного игрока/админа (независимо от тега).
+    Ответы стран на ультиматумы ([ОТВЕТ НА УЛЬТИМАТУМ ...]) сюда не попадают."""
+    sql = ("SELECT * FROM facts WHERE is_verdict = 1 AND author_id = ? "
+           "AND text NOT LIKE '[ОТВЕТ НА УЛЬТИМАТУМ%'")
+    params = [int(author_id or 0)]
+    try:
+        y = int(year or 0)
+    except (TypeError, ValueError):
+        y = 0
+    if y:
+        sql += " AND (year IS NULL OR year <= ?)"
+        params.append(y)
+    sql += " ORDER BY id DESC LIMIT ?"
+    params.append(max(1, int(limit or 1)))
+    return execute(sql, tuple(params))
+
+
 def get_timeline(tag: str, offset: int = 0, limit: int = 12) -> list:
     """Записи тега по годам (без года — в конце)."""
     return execute(

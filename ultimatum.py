@@ -881,8 +881,10 @@ async def answer_ultimatum(update, context, raw: str):
                         power_txt = power_txt.replace(f"решила: «{old_dec}»", f"решила: «{decision}»")
         ctx = await build_context(iso, big=True, year=year)
         ten = world.tension().get(iso, 0.0)
-        prev = await db.arun(db.get_recent_facts, [_name(iso).lower()], 3, True, year)
-        prev_txt = "\n".join(f"- {shorten(v['text'], 300)}" for v in prev) or "нет"
+        _nt = _name(iso).lower()
+        prev_raw = await db.arun(db.get_recent_facts, [_nt, f"игрок_{_nt}"], 6, True, year)
+        prev = [v for v in prev_raw if not str(v.get("text") or "").startswith(MARK)][:4]
+        prev_txt = "\n".join(f"- {shorten(v['text'], 400)}" for v in prev) or "нет"
         user_msg = (f"Сейчас в РП: {rp_now.get('full') or year or '—'}. "
                     f"Страна, которая отвечает: {_name(iso)}. Напряжённость вокруг неё: {ten:.0f}/100.\n"
                     f"<<<{label.upper()}>>>\n{shorten(ult, 900)}\n<<<КОНЕЦ>>>\n\n"
