@@ -31,17 +31,46 @@ log = logging.getLogger(__name__)
 
 # (основа слова, название должности, модификатор защиты)
 ROLES = [
+    # монархи, диктаторы и главы государств — максимальная охрана (устранить короля/лидера очень трудно)
+    ("генеральный секретарь", "генеральный секретарь", 32), ("председатель правительства", "премьер-министр", 20),
+    ("глава правительства", "премьер-министр", 20), ("руководитель страны", "руководитель страны", 28),
+    ("глава государства", "глава государства", 32), ("императрица", "императрица", 38),
+    ("император", "император", 38), ("шахиншах", "шах", 36), ("королева", "королева", 36),
+    ("лидер страны", "лидер страны", 26), ("правитель", "правитель", 30), ("диктатор", "диктатор", 34),
+    ("монарх", "монарх", 36), ("король", "король", 36), ("султан", "султан", 36),
+    ("царица", "царица", 38), ("халиф", "халиф", 36), ("фюрер", "фюрер", 38), ("кайзер", "кайзер", 38),
+    ("царь", "царь", 38), ("эмир", "эмир", 34), ("вождь", "вождь", 30), ("генсек", "генеральный секретарь", 32),
+    ("принц", "принц", 26), ("шах", "шах", 36), ("наследник", "наследник", 24),
     ("глава спецслужб", "глава спецслужб", 20), ("министр обороны", "министр обороны", 12),
-    ("премьер", "премьер-министр", 20), ("президент", "президент", 30), ("канцлер", "канцлер", 20),
+    ("премьер", "премьер-министр", 20), ("президент", "президент", 30), ("канцлер", "канцлер", 26),
     ("генерал", "генерал", 10), ("посол", "посол", 10), ("министр", "министр", 8),
     ("депутат", "депутат", 0), ("олигарх", "олигарх", -5), ("банкир", "банкир", -5),
     ("учён", "учёный", -10), ("учен", "учёный", -10), ("журналист", "журналист", -15),
 ]
 ROLES.sort(key=lambda r: -len(r[0]))
-GROUP_OF = {"президент": "top", "премьер-министр": "top", "канцлер": "top", "министр обороны": "gov",
-            "министр": "gov", "глава спецслужб": "gov", "генерал": "gov", "посол": "gov", "депутат": "gov",
-            "высокопоставленный чиновник": "gov", "олигарх": "civil", "банкир": "civil", "учёный": "civil",
-            "журналист": "civil"}
+GROUP_OF = {
+    "президент": "top", "премьер-министр": "top", "канцлер": "top", "министр обороны": "gov",
+    "министр": "gov", "глава спецслужб": "gov", "генерал": "gov", "посол": "gov", "депутат": "gov",
+    "высокопоставленный чиновник": "gov", "олигарх": "civil", "банкир": "civil", "учёный": "civil",
+    "журналист": "civil",
+    # монархи, диктаторы, главы государств — охраняются как высшие лица
+    "император": "top", "императрица": "top", "король": "top", "королева": "top", "монарх": "top",
+    "царь": "top", "царица": "top", "султан": "top", "халиф": "top", "шах": "top", "эмир": "top",
+    "кайзер": "top", "фюрер": "top", "диктатор": "top", "вождь": "top", "правитель": "top",
+    "глава государства": "top", "генеральный секретарь": "top", "руководитель страны": "top",
+    "лидер страны": "top", "принц": "top", "наследник": "top",
+}
+
+
+def _power_cap(target_power=None, actor_power=None) -> float:
+    """Потолок шанса успеха, если страна цели заметно сильнее страны-заказчика."""
+    if target_power is None or actor_power is None:
+        return 1.0
+    try:
+        gap = max(0.0, float(target_power) - float(actor_power))
+    except (TypeError, ValueError):
+        return 1.0
+    return max(0.04, min(1.0, 0.85 - 0.95 * gap))
 UNITS = {"млрд": 1e9, "млн": 1e6, "м": 1e6, "m": 1e6, "тыс": 1e3, "к": 1e3, "k": 1e3}
 OUTCOME_RU = {"killed": "цель устранена", "wounded": "цель ранена", "failed": "операция провалена"}
 
@@ -79,12 +108,14 @@ def parse_op(text: str, default_actor: str = None):
             "group": GROUP_OF.get(role[0], "gov")}, None
 
 
-def resolve(budget: int, security: float, intel: float = 0.0, pq: float = 50.0, war: bool = False, rng=random) -> dict:
+def resolve(budget: int, security: float, intel: float = 0.0, pq: float = 50.0, war: bool = False, rng=random,
+            target_power: float = None, actor_power: float = None) -> dict:
     """Чистая механика (без БД и сети). intel — разведка страны-заказчика (0..30)."""
     bf = min(1.0, math.log10(budget / 1e4 + 1) / 2.0)
     p_ok = min(0.8, max(0.02, 0.05 + 0.6 * bf * (1 - security / 120) + intel * 0.004 + (pq - 50) * 0.003))
     if war:
         p_ok = min(0.85, p_ok * 1.15)
+    p_ok = min(p_ok, _power_cap(target_power, actor_power))
     p_hurt = min(0.25, p_ok * 0.8)
     r = rng.random()
     outcome = "killed" if r < p_ok else "wounded" if r < p_ok + p_hurt else "failed"
@@ -255,11 +286,13 @@ def terror_category(low: str) -> str:
     return random.choice(sorted({lbl for _, lbl in CATEGORIES}))
 
 
-def resolve_terror(budget: int, security: float, intel: float = 0.0, pq: float = 50.0, war: bool = False, rng=random) -> dict:
+def resolve_terror(budget: int, security: float, intel: float = 0.0, pq: float = 50.0, war: bool = False, rng=random,
+                   target_power: float = None, actor_power: float = None) -> dict:
     bf = min(1.0, math.log10(budget / 5e3 + 1) / 2.2)
     p_major = min(0.75, max(0.03, 0.08 + 0.5 * bf * (1 - security / 140) + intel * 0.003 + (pq - 50) * 0.003))
     if war:
         p_major = min(0.75, p_major * 1.2)
+    p_major = min(p_major, _power_cap(target_power, actor_power))
     p_partial = min(0.3, p_major * 1.2)
     r = rng.random()
     outcome = "major" if r < p_major else "partial" if r < p_major + p_partial else "foiled"

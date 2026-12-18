@@ -244,6 +244,10 @@ async def economy_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def mycountry_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg, user = update.effective_message, update.effective_user
     text = " ".join(context.args or [])
+    if text.strip().lower() in ("leave", "quit", "exit", "выйти", "покинуть", "нет", "сброс", "reset"):
+        q_text, q_markup = ui.leavecountry_screen(user)
+        await safe_reply(msg, q_text, reply_markup=q_markup)
+        return
     if not text:
         mine = world.mycountry(user.id)
         if not mine:
@@ -262,6 +266,13 @@ async def mycountry_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     card, markup = await ui.country_screen(user)
     await safe_reply(msg, f"✅ Твоя страна: <b>{esc(ISO_RU.get(isos[0], isos[0]))}</b>\n\n{card}",
                      reply_markup=markup)
+
+
+async def leavecountry_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Выйти из страны/организации/персонажа и выбрать другую роль."""
+    msg, user = update.effective_message, update.effective_user
+    q_text, q_markup = ui.leavecountry_screen(user)
+    await safe_reply(msg, q_text, reply_markup=q_markup)
 
 
 @staff_only
@@ -355,7 +366,9 @@ ORDER_PROMPT = {
     "assassination": ("🎯 <b>Покушение</b>\n\nОпиши операцию <b>своими словами</b>, одним сообщением: на кого, "
                       "где, как задумано, чем располагаете, от лица какой страны действуешь. Формат не важен.\n"
                       "ИИ-ГМ сам поймёт весь план и оценит его: 🟢 хороший · 🟡 средний · 🔴 слабый. "
-                      "Чем лучше проработан план, тем выше шанс.\n<i>Жду твоё сообщение (10 минут).</i>"),
+                      "Чем лучше проработан план, тем выше шанс.\n"
+                      "Учитывается сила страны цели и заказчика: устранить монарха или главу сильного государства "
+                      "крайне сложно.\n<i>Жду твоё сообщение (10 минут).</i>"),
 }
 
 

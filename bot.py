@@ -344,6 +344,7 @@ def main():
     app.add_handler(CommandHandler(["tanks", "tank", "bronya"], tanks.command))
     app.add_handler(CommandHandler(["laws", "society", "mobilization"], societyui.command))
     app.add_handler(CommandHandler("mycountry", gc.mycountry_command))
+    app.add_handler(CommandHandler(["leavecountry", "leave", "pokidat"], gc.leavecountry_command))
     app.add_handler(CommandHandler("myorg", players.myorg_command))
     app.add_handler(CommandHandler("myperson", persons.myperson_command))
     app.add_handler(CommandHandler("me", persons.me_command))

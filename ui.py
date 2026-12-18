@@ -805,6 +805,34 @@ async def ui_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text, markup = await country_screen(user)
         await edit_html(q, text, markup)
 
+    elif kind == "lv":
+        text, markup = leavecountry_screen(user)
+        await edit_html(q, text, markup)
+
+    elif kind == "lvy":
+        import players
+        old = world.mycountry(user.id)
+        old_label = esc(players.label(old)) if old else ""
+        code, note = await db.arun(players.leave_role, user.id)
+        if not code:
+            text = "🏳️ Ты и так без роли.\nВыбери: <code>/mycountry Страна</code> или <code>/myorg Название</code>."
+            markup = kb([B("🏳️ Моя страна", callback_data="ui:mc"), HOME[0]])
+        else:
+            tail = ""
+            if note == "org_deleted":
+                tail = "\n🗑 Организация была без других участников — она удалена."
+            elif note == "org":
+                tail = "\n🏢 Ты вышел из организации; она осталась у других участников."
+            elif note == "person":
+                tail = "\n👤 Персонаж больше не активен."
+            log.info("Игрок %s сам покинул роль %s", user.id, code)
+            text = (f"🚪 Ты покинул роль: <b>{old_label}</b>.\n{tail}\n\n"
+                    "Выбери новую:\n"
+                    "<code>/mycountry Страна</code> · <code>/myorg Название</code> · "
+                    "<code>/myperson Имя, профессия, страна</code>")
+            markup = kb([B("🏳️ Моя страна", callback_data="ui:mc"), B("🏠 Меню", callback_data="ui:home")])
+        await edit_html(q, text, markup)
+
     elif kind == "tn":
         text, markup = tension_screen()
         await edit_html(q, text, markup)
@@ -1198,6 +1226,10 @@ async def ops_screen(user):
         "💣 Теракт (в личке): <code>/terror</code>\n🎯 Покушение: <code>/op</code>\n"
         "⚔️ В странах, ведущих войну, шанс выше. В новостях — только должности, без имён.\n\n"
         "▫️ чем сильнее защита цели и меньше бюджет — тем ниже шанс\n"
+        "▫️ сила страны цели и заказчика: короля/монарха/лидера сильной державы устранить крайне трудно, "
+        "слабой страной — почти невозможно\n"
+        "▫️ новости и факты: если цель прячется (бункер, укрытие), уехала/уволена/мертва или объект закрыт — "
+        "покушение/теракт сорвётся\n"
         "▫️ при провале (и даже при успехе) исполнителей могут взять\n"
         "▫️ заказчика могут раскрыть, назвать чужую страну или не найти следов\n"
         "▫️ итог: отчёт тебе, новость в мировую ленту, журнал — ГМ\n"
@@ -1248,6 +1280,37 @@ async def ops_log_screen():
                      f"{esc(ISO_RU.get(r['target'], r['target']))} · {esc(r['role'])} · ${r['budget']:,}\n"
                      f"      <i>{esc(shorten(r['summary'] or '', 90))}</i> · {esc(r['user_name'] or '')}")
     return "\n".join(lines), kb([B("⬅️ В админ-панель", callback_data="ui:ad"), HOME[0]])
+
+
+def leavecountry_screen(user):
+    """Экран подтверждения выхода из страны/организации/персонажа."""
+    themes.use_for(user.id)
+    iso = world.mycountry(user.id)
+    if not iso:
+        return ("🏳️ Ты и так без роли.\n\nВыбери страну: <code>/mycountry Страна</code> или организацию: "
+                "<code>/myorg Название</code>.", kb([B("🏳️ Моя страна", callback_data="ui:mc"), HOME[0]]))
+    import players
+    label = esc(players.label(iso))
+    extra = ""
+    try:
+        if players.is_org(iso):
+            n = len(players.members(iso))
+            if n <= 1:
+                extra = "\n\n👥 В организации больше никого нет — при выходе она будет удалена."
+            else:
+                extra = f"\n\n👥 В организации ещё участников: <b>{n - 1}</b>."
+        else:
+            import persons
+            if persons.is_person(iso):
+                extra = "\n\n👤 Это персонаж: после выхода им нельзя будет играть, пока не выберешь его снова."
+    except Exception:
+        pass
+    text = ("🚪 <b>Покинуть роль?</b>\n\n"
+            f"Сейчас ты играешь за: <b>{label}</b>.\n"
+            "После выхода ты потеряешь доступ к командам страны, пока не выберешь новую роль. "
+            "Страна без других игроков станет свободной (под управлением ИИ)."
+            f"{extra}")
+    return text, kb([B("✅ Покинуть", callback_data="ui:lvy"), B("❌ Остаться", callback_data="ui:mc")])
 
 
 async def country_screen(user):
@@ -1451,11 +1514,23 @@ async def country_screen(user):
               "<i>🛡 Танковые проекты — кнопка внизу: национальные школы танков, свои параметры и постройка.</i>",
               "<i>🧪 Экспериментальные проекты — кнопка внизу: «Манхэттен», сухопутный крейсер, "
               "атомные подводные лодки, авианосец и другие проекты.</i>"]
+    leave_txt = "🚪 Покинуть страну"
+    try:
+        import players as _pl
+        if _pl.is_org(iso):
+            leave_txt = "🚪 Покинуть организацию"
+        else:
+            import persons as _ps
+            if _ps.is_person(iso):
+                leave_txt = "🚪 Покинуть персонажа"
+    except Exception:
+        pass
     nav = [B("🏛 Политика и бюджет", callback_data="soc:home"),
            B("🛰 Космические проекты", callback_data="sp:home"),
            B("🚢 Флот и корабли", callback_data="shp:home"),
            B("🛡 Танковые проекты", callback_data="tnk:home"),
            B("🧪 Экспериментальные проекты", callback_data="exp:home"),
+           B(leave_txt, callback_data="ui:lv"),
            B("🔄 Обновить", callback_data="ui:mc")]
     try:
         import nuclear

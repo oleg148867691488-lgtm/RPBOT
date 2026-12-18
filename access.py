@@ -39,9 +39,10 @@ BLOCK_STEPS = (600, 3600, 86400)             # паузы при повторн�
 TTL_OK, TTL_BAD = 180, 45                     # как долго помним результат проверки членства (плохой — меньше, чтобы после размута быстро пустило)
 _cache, _hits, _block, _strikes, _told = {}, defaultdict(lambda: deque(maxlen=30)), {}, defaultdict(int), {}
 FREE_CMDS = {"start", "help", "menu", "mycountry", "myorg", "myperson", "theme",
+             "leavecountry", "leave", "pokidat",
              "occupied", "busycountries", "newcountries", "newstates",
              "notify", "mentions", "autonews"}                                       # команды без выбранной страны
-FREE_CALLBACKS = ("ui:home", "ui:hp", "ui:t", "ui:don", "ui:busy", "ui:newc", "ui:ntf", "anw:", "ow:")  # кнопки без выбранной страны
+FREE_CALLBACKS = ("ui:home", "ui:hp", "ui:t", "ui:don", "ui:busy", "ui:newc", "ui:ntf", "ui:mc", "ui:lv", "anw:", "ow:")  # кнопки без выбранной страны
 _CHAT_ADMIN_CMDS = {"allowchat", "denychat", "access"}      # что разработчик может выполнить даже в неразрешённом/запрещённом чате
 
 

@@ -172,8 +172,12 @@ async def parse_order(mode: str, text: str, default_actor: str = None):
     if mode == "assassination":
         if not office and category != "должностное лицо":
             return None, "не понял, на кого покушение — укажи должность (например «президент Франции»)"
-        label, mod = next(((lbl, m) for stem, lbl, m in ops.ROLES if stem in office.lower()),
-                          (shorten(office or "высокопоставленный чиновник", 40), 0))
+        off_low = office.lower()
+        label, mod = next(((lbl, m) for stem, lbl, m in ops.ROLES if stem in off_low), (None, None))
+        if label is None and not off_low:
+            label, mod = next(((lbl, m) for stem, lbl, m in ops.ROLES if stem in text.lower()), (None, None))
+        if label is None:
+            label, mod = shorten(office or "высокопоставленный чиновник", 40), 0
         category = "должностное лицо"
     else:
         if category not in CATS or category == "должностное лицо":
@@ -390,6 +394,15 @@ JUDGE_SYSTEM = (
     "ОПОРА — число «Защита»: при защите ниже 50 вскрыть ячейку до нападения можно лишь при явной причине в плане "
     "(слабая секретность, много людей, нереалистичность); при защите ниже 35 нападение почти всегда достигает цели "
     "(major или partial). «Предотвращено» — не вариант по умолчанию. "
+    "СИЛА ГОСУДАРСТВ: учитывай силу страны цели и возможности заказчика (ВВП, армия, население, стабильность, "
+    "спецслужбы, охрана). Сильное стабильное государство надёжно защищает своих руководителей; покушение на монарха "
+    "(короля, императора, царя, султана), диктатора или главу государства сильной страны КРАЙНЕ сложно — это почти "
+    "всегда foiled или, в лучшем случае, partial; слабая страна не может легко устранить лидера великой державы даже "
+    "при большом бюджете. Покушение на журналиста, олигарха, банкира или депутата проще. Если заказчик намного слабее "
+    "страны цели — не выдавай major. "
+    "НОВОСТИ И ФАКТЫ: если в новостях/фактах сказано, что цель прячется (бункер, подвал, укрытие), покинула страну "
+    "или пост, тяжело ранена, мертва или арестована, либо объект закрыт/эвакуирован — операция НЕВОЗМОЖНА: "
+    "foiled/failed, жертв нет. Не выдумывай успех вопреки новостям; усиленная охрана по новостям повышает защиту. "
     "Ориентир при полном успехе дан ниже — НЕ занижай его: нереалистично малые потери для крупного успеха недопустимы. "
     "ВОЕННЫЙ УДАР (style=«военный удар»: ракеты, авиация, артиллерия, БПЛА — действие государства, НЕ теракт): "
     "нападавших и задержанных нет — att_killed=att_arrested=att_escaped=0; major — боеприпасы достигли цели, "
@@ -487,15 +500,267 @@ def _sec_word(sec: float) -> str:
     return "слабая" if sec < 35 else "средняя" if sec < 60 else "сильная" if sec < 80 else "очень сильная"
 
 
-async def ai_judge(spec: dict, sec: float, pq: float, luck: int, war: bool, ctx: str):
+async def state_power(iso: str, year=None) -> dict:
+    """Сила и управляемость страны (0..1) без сети: экономика/армия/население + стабильность."""
+    data = {"gdp": None, "pop": None, "army": None}
+    try:
+        import economy
+        d = economy.cached_country(iso, int(year or economy.current_year())) or {}
+        for k in ("gdp", "pop", "army"):
+            v = d.get(k)
+            if v:
+                data[k] = float(v)
+    except Exception:
+        pass
+    try:
+        import ranking
+        prof = ranking.profile_values().get(iso) or {}
+        for k in ("gdp", "pop", "army"):
+            if data[k] is None and prof.get(k):
+                data[k] = float(prof[k])
+        if data["army"] is None:
+            wf = ranking.war_forces().get(iso)
+            if wf:
+                data["army"] = float(wf)
+    except Exception:
+        pass
+
+    def _sc(v, base, span):
+        try:
+            if not v or float(v) <= 0:
+                return None
+            return max(0.0, min(1.0, math.log10(float(v) / base) / span))
+        except (TypeError, ValueError):
+            return None
+
+    weighted = [(_sc(data["gdp"], 1e9, 3.0), 0.45),      # 1 млрд → 0, 1 трлн → 1
+                (_sc(data["army"], 1e4, 2.0), 0.35),     # 10 тыс → 0, 1 млн → 1
+                (_sc(data["pop"], 1e6, 2.5), 0.20)]      # 1 млн → 0, ~316 млн → 1
+    val = sum(s * w for s, w in weighted if s is not None)
+    wsum = sum(w for s, w in weighted if s is not None)
+    if wsum:
+        strength = val / wsum
+    else:                                               # нет экономики — грубая оценка по защите страны
+        try:
+            strength = 0.20 + 0.45 * (world.security(iso) / 100.0)
+        except Exception:
+            strength = 0.35
+    try:
+        cs = world.cstate(iso)
+        strength = min(1.0, strength + max(0.0, float(cs.get("sec", 0))) / 200.0)
+    except Exception:
+        pass
+    try:
+        st = await db.arun(db.get_state, iso)
+        stab = float(st.get("stability", 60)) if isinstance(st, dict) else 60.0
+    except Exception:
+        stab = 60.0
+    stab = max(0.0, min(100.0, stab))
+    control = max(0.0, min(1.0, 0.75 * strength + 0.25 * (stab / 100.0)))
+    return {"iso": iso, "gdp": data["gdp"], "pop": data["pop"], "army": data["army"],
+            "strength": round(strength, 3), "stability": round(stab, 1), "control": round(control, 3)}
+
+
+def _power_desc(pw: dict, who: str) -> str:
+    pw = pw or {}
+    bits = []
+    if pw.get("gdp"):
+        bits.append(f"ВВП ~${pw['gdp'] / 1e9:.0f} млрд")
+    if pw.get("army"):
+        bits.append(f"армия ~{int(pw['army']):,} чел.".replace(",", " "))
+    if pw.get("pop"):
+        bits.append(f"население ~{int(pw['pop']):,} чел.".replace(",", " "))
+    if pw.get("stability") is not None:
+        bits.append(f"стабильность {pw['stability']:.0f}/100")
+    return f"{who}: сила {pw.get('control', 0) * 100:.0f}/100" + (f" ({', '.join(bits)})" if bits else "")
+
+
+_TARGET_HIDE_RE = re.compile(
+    r"бункер|подвал|убежищ|укрыти|укрылся|укрылась|укрылись|спрятался|спряталась|спрятались|скрывается|"
+    r"скрылся|скрылась|скрылись|в\s+бегах|эвакуирован|эвакуирована|эвакуированы|эвакуировался|"
+    r"покинул\w*\s+страну|за\s+границей|в\s+изгнании|не\s+появляет|не\s+выходит|свергнут|отстран[её]н|"
+    r"сложил\w*\s+полномочи|уш[её]л\w*\s+в\s+отставку|подал\w*\s+в\s+отставку", re.I)
+# «погиб/умер/арестован» и т.п. — только если рядом (в одном окне) упомянута сама роль цели
+_TARGET_LOSS_RE = re.compile(
+    r"погиб|умер|убит|скончал|госпитализ|тяжело\s+ранен|в\s+коме|арестован|заключ[её]н|в\s+тюрьме|"
+    r"исчез|пропал", re.I)
+_TARGET_GUARD_RE = re.compile(
+    r"усилил\w*\s+охран|усиленн\w+\s+охран|особ\w+\s+охран|спецслужб|контрразвед|военное\s+положение|"
+    r"комендантск|чрезвычайн|режим\s+чс|оцеплен|ужесточил|повысил\w*\s+безопасн|дополнительн\w+\s+охран|"
+    r"закрыл\w*\s+город|усилил\w*\s+безопасн|антитеррор", re.I)
+_TARGET_EXPOSED_RE = re.compile(
+    r"без\s+охран|ослабил\w*\s+охран|снизил\w*\s+охран|выступил\w*\s+на\s+митинг|вышел\s+к\s+народу|"
+    r"встреч\w*\s+с\s+народом|публичн\w+\s+выступлен|на\s+площад|неформальн|открыт\w*\s+для\s+пресс", re.I)
+_PLACE_CLOSED_RE = re.compile(
+    r"закрыт|закрыли|эвакуир|отменени|отменил|перенес|приостановлен|не\s+работает|опустел|"
+    r"пуст\w+\s+зал|разогнал|заминир", re.I)
+_CAT_WORDS = {
+    "транспортный объект": ("метро", "вокзал", "аэропорт", "транспорт", "поезд", "автобус", "станц"),
+    "государственное учреждение": ("правительств", "администрац", "мэрия", "министерств", "учрежден", "парламент"),
+    "объект инфраструктуры": ("электростанц", "энерг", "мост", "плотин", "газопровод", "инфраструктур", "аэс", "тэц", "водоканал"),
+    "людное общественное место": ("площад", "рынок", "торгов", "концерт", "стадион", "театр", "фестивал", "ярмарк"),
+}
+_LEADER_TERMS = ("президент", "король", "королева", "монарх", "император", "императрица", "царь", "царица",
+                 "султан", "халиф", "шах", "эмир", "кайзер", "фюрер", "диктатор", "вождь", "правитель",
+                 "канцлер", "премьер", "глава государства", "генеральный секретарь", "генсек")
+
+
+_RU_TAILS = ("иями", "ями", "ами", "ией", "ии", "ой", "ей", "ую", "юю", "ая", "яя", "ое", "ее", "ые", "ие",
+             "ов", "ев", "ам", "ям", "ах", "ях", "ом", "ем", "у", "ю", "а", "я", "ы", "и", "е", "о", "ь", "й")
+
+
+def _stem(tok: str) -> str:
+    t = (tok or "").lower().replace("ё", "е")
+    if len(t) <= 3:
+        return t
+    for end in _RU_TAILS:
+        if t.endswith(end) and len(t) - len(end) >= 4:
+            return t[:-len(end)]
+    return t
+
+
+async def target_news(spec: dict, year=None) -> dict:
+    """Учитывает новости/факты о цели: прячется/недоступна, усилена охрана, объект закрыт и т.п."""
+    target = spec.get("target")
+    target_name = ISO_RU.get(target, target or "")
+    office = str(spec.get("office") or "")
+    label = str(spec.get("role_label") or "")
+    city = str(spec.get("city") or "")
+    place = str(spec.get("place") or "")
+    cat = str(spec.get("category") or "")
+
+    terms = set()
+    if office:
+        terms.add(office)
+    if label:
+        terms.add(label)
+    if spec.get("group") == "top" or int(spec.get("role_mod") or 0) >= 26:
+        terms.update(_LEADER_TERMS)
+    role_stems = {s for s in (_stem(x) for x in terms) if len(s) >= 3}
+    location_terms = {x for x in (city, place) if x}
+    if cat in _CAT_WORDS:
+        location_terms.update(_CAT_WORDS[cat])
+    loc_stems = {s for s in (_stem(x) for x in location_terms) if len(s) >= 3}
+
+    def relevant(text: str, by_country: bool) -> bool:
+        low = text.lower()
+        if by_country:
+            return True
+        if target_name and target_name.lower() in low:
+            return True
+        return any(s in low for s in loc_stems)
+
+    rows = []
+
+    def add(rows_in, by_country=False):
+        for r in rows_in or []:
+            text = str((r or {}).get("text") or "").strip()
+            if not text or (r or {}).get("author_name") == "rp_ops":
+                continue                       # свои прошлые сводки об атаках не блокируют новые
+            if relevant(text, by_country):
+                rows.append(text)
+
+    try:
+        from handlers import normal_tag_names
+        from textutils import match_tags
+        names = normal_tag_names(await db.arun(db.get_all_tags))
+        matched = match_tags(names, target_name.lower()) if target_name else []
+        if matched:
+            add(await db.arun(db.get_recent_facts, matched, 10, False, year), by_country=True)
+    except Exception:
+        log.debug("target_news: не удалось прочитать факты страны", exc_info=True)
+    for q in list(dict.fromkeys(x for x in (office, label, city, place) if x and len(x) >= 3))[:4]:
+        try:
+            add(await db.arun(db.search_facts, q[:40], 4, year), by_country=False)
+        except Exception:
+            pass
+    try:
+        add(await db.arun(db.get_world_facts, 12, year), by_country=False)
+    except Exception:
+        pass
+
+    seen, facts = set(), []
+    for text in rows:
+        key = text[:80].casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        facts.append(text)
+        if len(facts) >= 10:
+            break
+
+    hidden = guard = exposed = closed = False
+    evidence = ""
+    for text in facts:
+        low = text.lower()
+        role_hit = (not role_stems) or any(s in low for s in role_stems)
+        loc_hit = any(s in low for s in loc_stems)
+        if spec.get("mode") == "assassination":
+            loss_hit = False
+            if role_hit:
+                for m in _TARGET_LOSS_RE.finditer(low):
+                    win = low[max(0, m.start() - 25):m.end() + 25]
+                    if any(s in win for s in role_stems):
+                        loss_hit = True
+                        break
+            if role_hit and (_TARGET_HIDE_RE.search(low) or loss_hit):
+                hidden, evidence = True, shorten(text, 180)
+                break
+            if role_hit and _TARGET_GUARD_RE.search(low):
+                guard = True
+                evidence = evidence or shorten(text, 180)
+            if role_hit and _TARGET_EXPOSED_RE.search(low):
+                exposed = True
+        else:
+            if loc_hit and _PLACE_CLOSED_RE.search(low):
+                closed, evidence = True, shorten(text, 180)
+                break
+            if (loc_hit or role_hit) and _TARGET_GUARD_RE.search(low):
+                guard = True
+                evidence = evidence or shorten(text, 180)
+
+    adjust, reason = 0.0, ""
+    blocked = hidden or closed
+    if hidden:
+        adjust = 45.0
+        reason = f"по новостям цель прячется/недоступна: {evidence}"
+    elif closed:
+        adjust = 40.0
+        reason = f"по новостям объект закрыт/эвакуирован: {evidence}"
+    elif guard:
+        adjust = 14.0
+        reason = f"по новостям охрана усилена: {evidence}"
+    elif exposed:
+        adjust = -12.0
+        reason = f"по новостям цель на публике/без усиленной охраны: {evidence}"
+    return {"facts": facts[:5], "blocked": blocked, "hidden": hidden, "closed": closed,
+            "guard": guard, "exposed": exposed, "adjust": adjust, "reason": reason, "evidence": evidence}
+
+
+async def ai_judge(spec: dict, sec: float, pq: float, luck: int, war: bool, ctx: str,
+                   t_power: float = None, a_power: float = None, tpow: dict = None, apow: dict = None,
+                   news: dict = None):
     terror = spec["mode"] == "terror"
     n, crowd = max(1, spec.get("attackers", 3)), spec.get("crowd", 500)
     base = _baseline(spec, sec, pq)
     plan = (spec.get("plan_text") or "").replace("<<<", " ").replace(">>>", " ")[:1200]
+    role_line = ""
+    if not terror:
+        role_line = f"Должность цели: {spec.get('role_label')} (защита должности {int(spec.get('role_mod') or 0):+d}).\n"
+    power_line = ""
+    if t_power is not None and a_power is not None:
+        power_line = _power_desc(tpow, "страна цели") + "; " + _power_desc(apow, "заказчик") + ".\n"
+    news_line = ""
+    if news and (news.get("reason") or news.get("evidence")):
+        news_line = "Новости о цели: " + shorten(str(news.get("evidence") or news.get("reason") or ""), 220)
+        if news.get("blocked"):
+            news_line += " — цель недоступна/объект закрыт, нападение невозможно"
+        news_line += ".\n"
     user = (f"Режим: {'теракт' if terror else 'покушение на человека (потери = охрана и прохожие)'}.\n"
             f"План игрока: <<<{plan}>>>\n"
             f"Цель: {spec['category']} {spec.get('office') or ''}, {spec.get('city') or ''} {spec.get('place') or ''}; "
             f"страна цели: {ISO_RU.get(spec['target'], spec['target'])}. Год РП: {get_rp_datetime().get('year') or '—'}.\n"
+            f"{role_line}{power_line}{news_line}"
             f"{'Боеприпасов' if spec.get('style') == 'военный удар' else 'Исполнителей'}: {n}; тип: {spec.get('style', 'иное')}; "
             f"класс: {spec.get('weapon') or '—'}; людей на месте: {crowd}.\n"
             f"Защита: {sec:.0f}/98 ({_sec_word(sec)}); оценка плана: {pq:.0f}/100; страна воюет: {'да' if war else 'нет'}; "
@@ -525,11 +790,16 @@ async def execute_attack(bot, user, spec: dict, chat_id: int = None, thread_id: 
     t0 = world.tension()
     cs_t, cs_a = world.cstate(target), world.cstate(actor)
     adj, _why = await ai_adjust_safe(target, spec["office"] or spec["category"])
+    news = await target_news(spec, rp.get("year"))
+    tpow = await state_power(target, rp.get("year"))
+    apow = await state_power(actor, rp.get("year"))
+    t_power, a_power = tpow["control"], apow["control"]
     if terror:
         mod, guard = TIER_MOD[spec["tier"]], cs_t["sec"] + 0.5 * cs_t["gov"] + 0.3 * cs_t["civil"]
     else:
         mod, guard = spec["role_mod"], cs_t["sec"] + cs_t[spec["group"]]
     parts = {"основа": world.security(target), "место/должность": mod, "усиления": guard,
+             "сила сторон": round(28.0 * t_power - 20.0 * a_power, 1), "новости": news["adjust"],
              "напряжённость": t0.get(target, 0) * 0.15, "оценка ИИ": adj}
     sec = max(5.0, min(98.0, sum(parts.values()) * C.SECURITY_FACTOR))
     detail = ", ".join(f"{k} {v:+.0f}" for k, v in parts.items() if round(v)) + (
@@ -537,13 +807,16 @@ async def execute_attack(bot, user, spec: dict, chat_id: int = None, thread_id: 
     bf = min(1.0, math.log10(spec["budget"] / 1e4 + 1) / 2.0)
     pq = plan_score(spec, bf, cs_a["intel"])
     secrecy = min(30.0, 12 * math.log10(n)) if n > 3 else 0.0   # много людей — трудно сохранить тайну
-    res = (ops.resolve_terror if terror else ops.resolve)(spec["budget"], sec, cs_a["intel"], max(0.0, pq - secrecy), war)
+    res = (ops.resolve_terror if terror else ops.resolve)(
+        spec["budget"], sec, cs_a["intel"], max(0.0, pq - secrecy), war,
+        target_power=t_power, actor_power=a_power)
     outcome = res["outcome"]
     fkey = {"killed": "major", "wounded": "partial", "failed": "foiled"}.get(outcome, outcome)
     fate = perp_fate(n, fkey, style)
     cas = terror_casualties(spec, outcome, sec, pq) if terror else casualties(mode, outcome, 3, spec["category"], pq)
     luck = random.randint(1, 100)
-    judged = await ai_judge(spec, sec, pq, luck, war, await build_context(target))   # исход решает ИИ-ГМ, а не кубик
+    judged = await ai_judge(spec, sec, pq, luck, war, await build_context(target),
+                            t_power=t_power, a_power=a_power, tpow=tpow, apow=apow, news=news)   # исход решает ИИ-ГМ, а не кубик
     scenario = reason = ""
     dice_key = {"killed": "major", "wounded": "partial", "failed": "foiled"}.get(res["outcome"], res["outcome"])
     if judged:
@@ -570,7 +843,28 @@ async def execute_attack(bot, user, spec: dict, chat_id: int = None, thread_id: 
             cas["killed"], cas["wounded"] = int(cas["killed"] * f), int(cas["wounded"] * f)
         if fate[1] == 0:
             res["revealed"] = "none"                 # допрашивать некого
-    if strike and outcome == "foiled":
+    # Потолок исхода по расчётному шансу: сильная страна защищает своих руководителей,
+    # и даже «щедрый» ИИ-ГМ не может выдать устранение цели при мизерном шансе.
+    ceil_rank = 0 if res["p_ok"] < 0.05 else 1 if res["p_ok"] < 0.15 else 2
+    if {"foiled": 0, "partial": 1, "major": 2}.get(fkey, 0) > ceil_rank:
+        fkey = ("foiled", "partial", "major")[ceil_rank]
+        outcome = fkey if terror else {"major": "killed", "partial": "wounded", "foiled": "failed"}[fkey]
+        res["outcome"] = outcome
+        fate = perp_fate(n, fkey, style)
+        cas = terror_casualties(spec, outcome, sec, pq) if terror else casualties(mode, outcome, 3, spec["category"], pq)
+        scenario = ""
+        reason = reason or "шанс слишком мал: сильная страна цели и ограниченные возможности заказчика"
+    if news.get("blocked"):
+        fkey = "foiled"
+        outcome = "foiled" if terror else "failed"
+        res["outcome"] = outcome
+        res["p_ok"] = 0.0
+        res["revealed"] = "none"
+        fate = perp_fate(n, fkey, style)
+        cas = {"killed": 0, "wounded": 0, "arrested": 0, "security_killed": 0}
+        scenario = ""
+        reason = news.get("reason") or "по новостям цель недоступна"
+    if strike and outcome == "foiled" and not news.get("blocked"):
         if random.random() > p_intercept(spec, sec):          # такую ракету ПВО не сбивает
             outcome = "partial" if sec >= 70 else "major"
             res["outcome"] = outcome
@@ -623,6 +917,9 @@ async def execute_attack(bot, user, spec: dict, chat_id: int = None, thread_id: 
                  + (" Боеприпас перехвачен, но обломки упали на территорию: есть потери и повреждения." if outcome == "foiled" else ""))
     if scenario:
         task += f" Сценарий (держись его, без способов исполнения): {scenario}."
+    if news.get("reason"):
+        task += (f" Фон (из новостей): {news['reason']}. Согласуйся с этим; если цель была недоступна — "
+                 "нападение не достигло цели.")
     task += f" Формат подачи: {random.choice(FORMATS)}."
     if not terror and outcome == "failed":
         task += " Цель не пострадала: опиши общими словами, как покушение было сорвано."
@@ -717,6 +1014,7 @@ async def execute_attack(bot, user, spec: dict, chat_id: int = None, thread_id: 
                                  "foiled": "повреждения от обломков"}[outcome]
     crowd_line = f"\n🏟 На месте было ≈ {crowd:,} чел." if terror else ""
     war_line = "\n⚔️ <i>Страна воюет — обстановка нестабильна (шанс выше).</i>" if war else ""
+    news_line = f"📰 Новости о цели: <i>{esc(news['reason'])}</i>\n" if news.get("reason") else ""
     report = (
         f"🕵️ <b>ОТЧЁТ · {'ВОЕННЫЙ УДАР' if strike else 'ТЕРАКТ' if terror else 'ПОКУШЕНИЕ'}</b>\n\n"
         f"🎯 Цель: <b>{target_line}</b>{crowd_line}\n"
@@ -724,6 +1022,8 @@ async def execute_attack(bot, user, spec: dict, chat_id: int = None, thread_id: 
         + (f" <i>({esc(spec['budget_note'])})</i>" if spec.get("budget_note") else "") + "\n"
         f"📋 {plan_text(spec, pq)}\n{people}\n"
         f"🛡 Защита: <b>{sec:.0f}</b>/98 <i>({esc(detail)})</i>\n"
+        f"🏛 Сила сторон: цель <b>{t_power * 100:.0f}</b>/100 · заказчик <b>{a_power * 100:.0f}</b>/100\n"
+        f"{news_line}"
         f"{decision_line}{war_line}\n\n"
         f"{ICON[outcome]} <b>Итог: {OUTR[outcome]}</b>\n{loss}\n{reveal}\n"
         + ("📢 Новость опубликована в мировых." if posted else "")

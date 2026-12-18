@@ -214,6 +214,29 @@ def clear_country(uid: int):
     return world.clear_mycountry(uid)
 
 
+def leave_role(uid: int):
+    """Игрок сам выходит из страны/организации/персонажа. Пишет в БД (через db.arun).
+    Возвращает (что было | None, пометка): 'org' | 'org_deleted' | 'person' | ''."""
+    code = world.clear_mycountry(uid)
+    if not code:
+        return None, ""
+    note = ""
+    try:
+        if is_org(code):
+            if not members(code):
+                delete_org(code, uid)
+                note = "org_deleted"
+            else:
+                note = "org"
+        else:
+            import persons
+            if persons.is_person(code):
+                note = "person"
+    except Exception:
+        log.exception("Не удалось дочистить роль при выходе игрока")
+    return code, note
+
+
 # ---------------------------------------------------------------- участники, очистка и удаление организаций
 
 def _hid(code: str) -> str:
