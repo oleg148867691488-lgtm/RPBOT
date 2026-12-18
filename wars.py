@@ -281,6 +281,12 @@ async def _send_map_photo(message, data: bytes, caption: str, wid: int):
             caption = warmap._caption_safe(str(caption).splitlines())
         except Exception:
             caption = str(caption)[:950]
+    is_gif = bool(data) and data[:6] in (b"GIF87a", b"GIF89a")
+    if is_gif:
+        await message.reply_animation(
+            animation=InputFile(io.BytesIO(data), filename=f"war_{wid}.gif"),
+            caption=caption, parse_mode="HTML", reply_markup=_map_back(wid))
+        return
     await message.reply_photo(
         photo=InputFile(io.BytesIO(data), filename=f"war_{wid}.png"),
         caption=caption, parse_mode="HTML", reply_markup=_map_back(wid))

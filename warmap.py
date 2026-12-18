@@ -854,6 +854,13 @@ class _Proj:
         y = y0 + (self.m1 - _merc(float(lat))) / max(1e-6, self.m1 - self.m0) * h
         return int(x), int(y)
 
+    def inv_xy(self, x, y):
+        x0, y0, x1, y1 = self.rect
+        w, h = max(1, x1 - x0), max(1, y1 - y0)
+        lon = self.lon0 + (float(x) - x0) / w * (self.lon1 - self.lon0)
+        m = self.m1 - (float(y) - y0) / h * (self.m1 - self.m0)
+        return lon, _inv_merc(m)
+
     def ring(self, pts):
         ref = (self.lon0 + self.lon1) / 2
         out = []
@@ -2450,17 +2457,17 @@ def _draw_control_front(img, proj, masks, adjacent=True):
     """Нарисовать реальную линию соприкосновения по границе зон контроля."""
     from PIL import Image, ImageDraw, ImageFilter, ImageChops
     if not adjacent:
-        return img, None
+        return img, None, None
     a_mask, b_mask = masks.get("A"), masks.get("B")
     if not a_mask or not b_mask or not a_mask.getbbox() or not b_mask.getbbox():
-        return img, None
+        return img, None, None
     meet = ImageChops.multiply(a_mask.filter(ImageFilter.MaxFilter(11)),
                                b_mask.filter(ImageFilter.MaxFilter(11)))
     if not meet.getbbox():
-        return img, None
+        return img, None, None
     line = ImageChops.subtract(meet, meet.filter(ImageFilter.MinFilter(9)))
     if not line.getbbox():
-        return img, None
+        return img, None, None
     clip = Image.new("L", img.size, 0)
     ImageDraw.Draw(clip).rectangle(proj.rect, fill=255)
     line = ImageChops.multiply(line, clip)
@@ -2472,7 +2479,7 @@ def _draw_control_front(img, proj, masks, adjacent=True):
     layer.putalpha(line.point(lambda v: min(255, int(v * 1.25))))
     img = Image.alpha_composite(img, layer)
     bbox = line.getbbox()
-    return img, bbox
+    return img, bbox, line
 
 
 def _battle_entries(a, b, ctl, resolved=None):
@@ -2597,7 +2604,7 @@ def _draw_control_labels(draw, proj, resolved):
 def _draw_offensive_arrows(draw, proj, ra, rb, a, b, ctl, adjacent):
     """Стрелки наступления — отдельно от заливки контроля, чтобы не выдумывать «полосу»."""
     if not adjacent or not ra or not rb:
-        return
+        return []
     adv = ctl.get("adv") if isinstance(ctl.get("adv"), dict) else {}
     atk = str(ctl.get("attacker") or "").upper()
     if atk not in ("A", "B"):
@@ -2607,30 +2614,33 @@ def _draw_offensive_arrows(draw, proj, ra, rb, a, b, ctl, adjacent):
             av = {"A": 0, "B": 0}
         atk = max(av, key=av.get) if max(av.values()) > 0 else ""
     if atk not in ("A", "B"):
-        return
+        return []
     try:
         km = max(0.0, float(adv.get(atk) or 0))
     except (TypeError, ValueError):
         km = 0.0
     border = _shared_border(ra, rb)
     if len(border) < 2:
-        return
+        return []
     ca, cb = proj.xy(*_centroid(ra)), proj.xy(*_centroid(rb))
     sx, sy = (cb[0] - ca[0], cb[1] - ca[1]) if atk == "A" else (ca[0] - cb[0], ca[1] - cb[1])
     ln = max(1.0, (sx * sx + sy * sy) ** .5)
     ux, uy = sx / ln, sy / ln
     color = _control_edge_color(atk)
     length = max(34, min(120, 34 + km * 1.8))
+    arrows = []
     for frac in ((.34, .62) if km >= 1 else (.5,)):
         p = border[int(len(border) * frac)]
         x, y = proj.xy(*p)
         start = (int(x - ux * 28), int(y - uy * 28))
         end = (int(x + ux * length), int(y + uy * length))
         _arrow(draw, start, end, color, width=5, head=16)
+        arrows.append((start, end, color))
     label = f"{atk} +{km:.0f} км" if km >= 1 else f"{atk} · атака"
     p = border[len(border) // 2]
     x, y = proj.xy(*p)
     _pill(draw, (x + 12, y - 34), label, _font(12, True), color, bg=(10, 17, 26))
+    return arrows
 
 
 def _draw_world_inset(img, a, b, theater="", theater_iso=None, owned_a=None, owned_b=None):
@@ -3176,6 +3186,240 @@ def build(w: dict, year=None):
         _map_year.reset(token)
 
 
+_LANDING_HINT_RE = re.compile(
+    r"десант|высадк|плацдарм|морск|с моря|амфибий|высади|форсирован|переправ",
+    re.I,
+)
+_LANDING_STAGES = {"высадка", "плацдарм"}
+_LANDING_LIKELY_STAGES = {"переход", "закрепление", "подготовка"}
+
+
+def _landing_ops(a, b, ctl, front_text=""):
+    """Десанты/высадки из вердикта (ctl['ops']) и явные упоминания в тексте фронта."""
+    out, seen = [], set()
+
+    def add(lon, lat, name, side, stage="высадка", iso=""):
+        try:
+            lon, lat = float(lon), float(lat)
+        except (TypeError, ValueError):
+            return
+        key = (round(lon, 3), round(lat, 3))
+        if key in seen:
+            return
+        seen.add(key)
+        out.append({"lon": lon, "lat": lat, "name": _short(str(name or ""), 24),
+                    "side": side if side in ("A", "B") else "",
+                    "stage": str(stage or "высадка"),
+                    "iso": str(iso or _iso_for_point(a, b, lon, lat) or "")})
+
+    for op in (ctl.get("ops") if isinstance(ctl.get("ops"), list) else [])[:6]:
+        if not isinstance(op, dict):
+            continue
+        side = str(op.get("side") or "").upper()
+        if side not in ("A", "B"):
+            continue
+        stage = str(op.get("stage") or "").strip().casefold()
+        name = str(op.get("name") or "").strip()
+        note = str(op.get("note") or "").strip()
+        is_landing = stage in _LANDING_STAGES
+        likely = stage in _LANDING_LIKELY_STAGES and _LANDING_HINT_RE.search(name + " " + note)
+        if not is_landing and not likely:
+            continue
+        entry = _match_control_name(name, a, b) if name else None
+        if entry:
+            if entry.get("kind") == "city" and entry.get("place"):
+                p = entry["place"]
+                add(p["lon"], p["lat"], entry["name"], side, stage or "высадка", entry["iso"])
+            elif entry.get("row"):
+                r = entry["row"]
+                add(r["label"][0], r["label"][1], entry["name"], side, stage or "высадка", entry["iso"])
+            continue
+        for lon, lat, nm in _text_geo_points(name, a, b, limit=1):
+            add(lon, lat, nm, side, stage or "высадка")
+    if _LANDING_HINT_RE.search(str(front_text or "")):
+        attacker = str(ctl.get("attacker") or "").upper()
+        side = attacker if attacker in ("A", "B") else ""
+        for lon, lat, nm in _text_geo_points(str(front_text or ""), a, b, limit=6):
+            add(lon, lat, nm, side, "высадка")
+    return out
+
+
+def _sea_vector(proj, iso, lon, lat):
+    """Единичный вектор от точки высадки в сторону моря (или None, если берег не найден)."""
+    rec = _country(iso)
+    if not rec:
+        return None
+    rings = [r for r in (rec.get("rings") or []) if len(r) >= 3]
+    if not rings:
+        return None
+    cx, cy = proj.xy(lon, lat)
+    for R in (46.0, 72.0, 100.0):
+        for k in range(24):
+            th = 2 * math.pi * k / 24
+            tx, ty = cx + R * math.cos(th), cy + R * math.sin(th)
+            tlon, tlat = proj.inv_xy(tx, ty)
+            if not any(_point_in_ring(tlon, tlat, r) for r in rings):
+                return math.cos(th), math.sin(th)
+    return None
+
+
+def _draw_landing_anchors(img, proj, landings):
+    from PIL import ImageDraw
+    if not landings:
+        return img
+    d = ImageDraw.Draw(img, "RGBA")
+    used = []
+    for L in landings:
+        x, y = L["x"], L["y"]
+        color = _control_edge_color(L["side"]) if L["side"] in ("A", "B") else GOLD
+        fill = _control_fill_color(L["side"]) if L["side"] in ("A", "B") else (255, 205, 103)
+        for r, alpha in ((16, 60), (10, 150)):
+            d.ellipse([x - r, y - r, x + r, y + r], outline=(*color, alpha), width=2)
+        d.ellipse([x - 6, y - 6, x + 6, y + 6], fill=(*fill, 255), outline=(255, 244, 205, 240), width=2)
+        d.line([(x - 9, y), (x + 9, y)], fill=(255, 244, 205, 235), width=2)
+        d.line([(x, y - 9), (x, y + 9)], fill=(255, 244, 205, 235), width=2)
+        ux, uy = L.get("ux"), L.get("uy")
+        if ux or uy:
+            ox, oy = int(x + (ux or 0) * 44), int(y + (uy or 0) * 44)
+            _arrow(d, (ox, oy), (int(x), int(y)), color, width=4, head=12)
+        label = ("ВЫСАДКА" if L.get("stage") == "высадка"
+                 else "ПЛАЦДАРМ" if L.get("stage") == "плацдарм" else "ДЕСАНТ")
+        _label(d, (int(x) + 14, int(y) - 16), f"{label} · {L['name']}", _font(11, True),
+               (255, 224, 150), used, anchor="lm", bg=(52, 20, 8))
+    return img
+
+
+def _sample_polyline(pts, spacing=4.0):
+    if not pts or len(pts) < 2:
+        return []
+    out = []
+    for i in range(len(pts) - 1):
+        x0, y0 = pts[i]
+        x1, y1 = pts[i + 1]
+        L = ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** .5
+        if L < 1e-6:
+            continue
+        n = int(L // max(1.0, spacing))
+        for k in range(n):
+            t = k * spacing / L
+            out.append((x0 + (x1 - x0) * t, y0 + (y1 - y0) * t))
+    if pts:
+        out.append(pts[-1])
+    return out
+
+
+def _line_path(mask, max_pts=220):
+    """Упорядоченная ломаная по линии фронта из бинарной маски."""
+    try:
+        bbox = mask.getbbox()
+    except Exception:
+        return None
+    if not bbox:
+        return None
+    px = mask.load()
+    pts = []
+    for y in range(bbox[1], bbox[3], 3):
+        for x in range(bbox[0], bbox[2], 3):
+            if px[x, y]:
+                pts.append((x, y))
+    if len(pts) < 5:
+        return None
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    if (max(ys) - min(ys)) >= (max(xs) - min(xs)) * 0.6:
+        pts.sort(key=lambda p: (p[1], p[0]))
+    else:
+        pts.sort(key=lambda p: (p[0], p[1]))
+    if len(pts) > max_pts:
+        pts = pts[::max(1, len(pts) // max_pts)][:max_pts]
+    return pts
+
+
+def _marching_ticks(d, pts, color, offset, step=18, width=3, length=9):
+    """Бегущие засечки вдоль линии фронта — фронт выглядит «движущимся»."""
+    samples = _sample_polyline(pts, 4.0)
+    n = len(samples)
+    if n < 3:
+        return
+    offset = int(offset) % max(1, step)
+    for i in range(n):
+        if (i + offset) % step != 0:
+            continue
+        p = samples[i]
+        p0 = samples[max(0, i - 2)]
+        p1 = samples[min(n - 1, i + 2)]
+        dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+        L = (dx * dx + dy * dy) ** .5
+        if L < 1e-3:
+            continue
+        ux, uy = -dy / L, dx / L
+        d.line([(p[0] - ux * length, p[1] - uy * length),
+                (p[0] + ux * length, p[1] + uy * length)], fill=color, width=width)
+
+
+def _animated_gif(base_rgb, anim, frames=6, duration=300):
+    """Анимированная карта: пульс боёв/десантов, бегущий фронт, стрелки наступления."""
+    try:
+        from PIL import Image, ImageDraw
+    except Exception:
+        return None
+    front = anim.get("front")
+    battles = anim.get("battles") or []
+    landings = anim.get("landings") or []
+    arrows = anim.get("arrows") or []
+    if not (front or battles or landings or arrows):
+        return None
+    n = max(3, min(12, int(frames or 6)))
+    rendered = []
+    for ph in range(n):
+        t = ph / n
+        fr = base_rgb.convert("RGBA")
+        d = ImageDraw.Draw(fr, "RGBA")
+        for (x, y) in battles:
+            pulse = 0.5 + 0.5 * math.sin(2 * math.pi * t)
+            x, y = int(x), int(y)
+            for r, col in ((int(8 + 10 * pulse) + 6, (255, 120, 62, 40)),
+                           (int(8 + 10 * pulse), (255, 200, 120, 95)),
+                           (max(2, int(8 + 10 * pulse) // 2), (255, 246, 190, 210))):
+                d.ellipse([x - r, y - r, x + r, y + r], outline=col, width=2)
+        for L in landings:
+            x, y = int(L["x"]), int(L["y"])
+            color = L.get("color") or (255, 214, 120)
+            pulse = 0.5 + 0.5 * math.sin(2 * math.pi * t)
+            for r, alpha in ((int(14 + 8 * pulse), 120), (int(8 + 6 * pulse), 210)):
+                d.ellipse([x - r, y - r, x + r, y + r], outline=(*color, alpha), width=2)
+            ux, uy = L.get("ux"), L.get("uy")
+            if ux or uy:
+                s = (t * 1.25) % 1.0
+                R = 44.0
+                hx = x + ux * R * (1 - s)
+                hy = y + uy * R * (1 - s)
+                _arrow(d, (int(hx), int(hy)), (int(hx + ux * 15), int(hy + uy * 15)),
+                       color, width=3, head=9)
+        if front:
+            _marching_ticks(d, front, (255, 237, 184), int(t * n * 2) * 2, step=18, width=3, length=9)
+        for idx, (start, end, color) in enumerate(arrows):
+            s = (t + idx * 0.33) % 1.0
+            x = start[0] + (end[0] - start[0]) * s
+            y = start[1] + (end[1] - start[1]) * s
+            dx, dy = end[0] - start[0], end[1] - start[1]
+            L = max(1.0, (dx * dx + dy * dy) ** .5)
+            _arrow(d, (int(x), int(y)), (int(x + dx / L * 18), int(y + dy / L * 18)),
+                   color, width=4, head=10)
+        rendered.append(fr)
+    try:
+        ref = rendered[0].convert("RGB").convert("P", palette=Image.ADAPTIVE, colors=255)
+    except Exception:
+        return None
+    gif_frames = []
+    for fr in rendered:
+        gif_frames.append(fr.convert("RGB").quantize(palette=ref))
+    out = io.BytesIO()
+    gif_frames[0].save(out, format="GIF", save_all=True, append_images=gif_frames[1:],
+                       duration=int(duration or 300), loop=0, disposal=2)
+    return out.getvalue()
+
+
 def _build_render(w: dict, era: int = 0, rp_year: int = 0):
     """Отрисовка карты; era — год исторических границ (0 — современные)."""
     try:
@@ -3229,6 +3473,7 @@ def _build_render(w: dict, era: int = 0, rp_year: int = 0):
     focus_points = _focus_geo_points(a, b, ctl, str(w.get("front") or ""))
     if not battles:
         battles = _front_battle_entries(focus_points, str(w.get("front") or ""), a, b)
+    landing_ops = _landing_ops(a, b, ctl, str(w.get("front") or ""))
     aspect = (MAP[2] - MAP[0]) / max(1, (MAP[3] - MAP[1]))
     bounds, theater_iso, is_far, adjacent = _theater_geometry(
         ra, rb, a, b, ctl, resolved, str(w.get("front") or ""), extra_boxes=extra_boxes)
@@ -3240,6 +3485,22 @@ def _build_render(w: dict, era: int = 0, rp_year: int = 0):
     map_adjacent = bool(adjacent or (side_ra and side_rb and _shared_border(side_ra, side_rb)))
     proj = _Proj(bounds, MAP)
     _prepare_partial_geometry((W, H), proj, bounds, resolved, side_ra, side_rb, a, b, ctl)
+
+    battle_px = []
+    for bt in battles:
+        x, y = proj.xy(bt["lon"], bt["lat"])
+        if MAP[0] - 20 < x < MAP[2] + 20 and MAP[1] - 20 < y < MAP[3] + 20:
+            battle_px.append((int(x), int(y)))
+    landings = []
+    for L in landing_ops:
+        x, y = proj.xy(L["lon"], L["lat"])
+        if not (MAP[0] - 30 < x < MAP[2] + 30 and MAP[1] - 30 < y < MAP[3] + 30):
+            continue
+        sea = _sea_vector(proj, L.get("iso") or theater_iso or b, L["lon"], L["lat"])
+        color = _control_edge_color(L["side"]) if L["side"] in ("A", "B") else GOLD
+        landings.append({"x": int(x), "y": int(y), "ux": sea[0] if sea else None,
+                         "uy": sea[1] if sea else None, "color": color,
+                         "name": L["name"], "side": L["side"], "stage": L["stage"]})
 
     img = _ocean_backdrop()
     d = ImageDraw.Draw(img, "RGBA")
@@ -3255,7 +3516,8 @@ def _build_render(w: dict, era: int = 0, rp_year: int = 0):
     img = _draw_control_areas(img, proj, resolved, a, b)
     img, region_labels = _draw_regions(img, proj, a, b)
     masks = _control_masks(img.size, proj, side_ra, side_rb, resolved)
-    img, front_bbox = _draw_control_front(img, proj, masks, map_adjacent)
+    img, front_bbox, front_mask = _draw_control_front(img, proj, masks, map_adjacent)
+    front_path = _line_path(front_mask) if front_mask is not None else None
     # частичные плацдармы — поверх линии фронта, иначе 5-км отрезок теряется под жёлтой линией
     for e in resolved:
         if e.get("partial") and e.get("_geom"):
@@ -3277,7 +3539,7 @@ def _build_render(w: dict, era: int = 0, rp_year: int = 0):
         km_a, km_b = float(adv.get("A") or 0), float(adv.get("B") or 0)
     except (TypeError, ValueError):
         km_a = km_b = 0.0
-    _draw_offensive_arrows(d, proj, side_ra, side_rb, a, b, ctl, map_adjacent)
+    arrows = _draw_offensive_arrows(d, proj, side_ra, side_rb, a, b, ctl, map_adjacent) or []
 
     center = None
     if front_bbox:
@@ -3354,6 +3616,7 @@ def _build_render(w: dict, era: int = 0, rp_year: int = 0):
 
     # подписи реальных областей/городов из контроля вердикта
     img = _draw_battle_entries(img, proj, battles)
+    img = _draw_landing_anchors(img, proj, landings)
     d = ImageDraw.Draw(img, "RGBA")
     _draw_theater_marker(d, proj, theater_iso, ctl, resolved, str(w.get("front") or ""), is_far, battles)
     _draw_control_labels(d, proj, resolved)
@@ -3392,6 +3655,8 @@ def _build_render(w: dict, era: int = 0, rp_year: int = 0):
         items.append(((255, 166, 86), "ядерный удар", "эпицентр и осадки"))
     if any(e.get("partial") for e in resolved):
         items.append((A_OCC_FILL, "частичное продвижение", "полоса ≈км от фронта"))
+    if landings:
+        items.append(((255, 214, 120), "десант/высадка", "плацдарм и стрелка с моря"))
     yy = ly0 + 52
     for color, title, sub in items:
         if title == "столица":
@@ -3501,7 +3766,16 @@ def _build_render(w: dict, era: int = 0, rp_year: int = 0):
           _font(12), (103, 132, 145), anchor="rs")
 
     out = io.BytesIO()
-    _final_polish(img).save(out, format="PNG")
+    base_rgb = _final_polish(img)
+    anim = {"front": front_path, "battles": battle_px, "landings": landings, "arrows": arrows}
+    gif = None
+    try:
+        gif = _animated_gif(base_rgb, anim)
+    except Exception:
+        gif = None
+    animated = bool(gif and len(gif) < 9_000_000)
+    if not animated:
+        base_rgb.save(out, format="PNG")
     lines = [f"🗺 <b>Карта войны · {esc(na)} ↔ {esc(nb)}</b>",
              f"🔁 Ход: <b>{w.get('turn') or 0}</b> · 🎯 <b>Театр:</b> {esc(_short(theater_name, 28))}"
              f"{' · экспедиционный' if is_far else ''}"]
@@ -3526,8 +3800,11 @@ def _build_render(w: dict, era: int = 0, rp_year: int = 0):
     if battles:
         lines.append("💥 <b>Бои:</b> " + esc(_short(", ".join(b["name"] for b in battles[:3]), 90)))
     lines.append("<i>Подробности — на карте; подпись сокращена под лимит Telegram.</i>")
+    if animated:
+        lines.append("🎞 <i>Анимированная карта: фронт, бои и десанты в движении.</i>")
     caption = _caption_safe(lines)
-    return out.getvalue(), caption
+    data = gif if animated else out.getvalue()
+    return data, caption
 
 
 def _panel(draw, box, title, lines, accent=GOLD):
